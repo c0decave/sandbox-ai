@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import textwrap
 from pathlib import Path
 
@@ -32,6 +33,8 @@ from .ui_system import guide_module, Spotlight
 from .ui_hooks import background, inform
 
 README_URL = "https://github.com/c0decave/sandbox-ai#readme"
+QUIT_KEYS = "Ctrl+Q"  # (macOS: Cmd+Q)
+QUIT_KEYS_TERMINALS = "Ctrl+Shift+Q"  # Quit while the Terminals page is shown (Ctrl+Q is the terminal's there)
 
 
 class WindowChromeMixin:
@@ -144,7 +147,7 @@ class WindowChromeMixin:
         action(file_menu, "lift-cut", tr("Lift every cut…"), self.lift_every_cut)
         file_menu.setToolTipsVisible(True)
         file_menu.addSeparator()
-        action(file_menu, "quit", tr("Quit"), self.quit_app, ["Ctrl+Q"])
+        action(file_menu, "quit", tr("Quit"), self.quit_app, [QUIT_KEYS])
         view = bar.addMenu(tr("&View"))
         view.setToolTipsVisible(True)
         view.aboutToShow.connect(self.update_window_controls)
@@ -783,6 +786,12 @@ class WindowChromeMixin:
             help_view.explain_tree(getattr(self, key))  # what the page made since (it fills some parts later)
         for name, keys in getattr(self, "terminal_keys", {}).items():
             self.actions[name].setShortcuts([] if key == "terminals" else keys)
+        if "quit" in getattr(self, "actions", {}):
+            # Ctrl+Q is a terminal's too (XON, Emacs' quoted-insert): typed there it quit the app (a running session's
+            # tabs closed without a word). There Quit is Ctrl+Shift+Q, as in a terminal emulator; macOS: Cmd+Q
+            # (Qt's Ctrl+Q there) never reaches a terminal program - it stays.
+            self.actions["quit"].setShortcuts([QKeySequence(QUIT_KEYS_TERMINALS if key == "terminals" and
+                                                            sys.platform != "darwin" else QUIT_KEYS)])
         if key == "terminals" and self.built("terminals") is not None:
             self.terminals.focus_current()  # what one types goes to the selected terminal at once
 

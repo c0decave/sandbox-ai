@@ -22,8 +22,9 @@ are listed in ~/.config/sandbox-ai/defaults.json as "preset_dirs" (`sandbox-ai p
 over them, the first listed over the later ones, and they over the built-in presets. A directory inside a folder
 sandboxes can or could write (a workspace, a rw mount, a kept state) is skipped unless you chose it (`presets dirs
 add --writable DIR`, asked on a terminal), and a preset file or ruleset there that is a symlink is skipped. Such a preset in a built-in one's place, and each secret of yours one hands
-on and where to, is said at the start, by `presets show` and on the app's board (preset_warnings). The command line wins over the preset, the preset over nothing else:
-a project's .sandbox-ai.json, your defaults, the security mode and the administrator's policy apply as always.
+on and where to, is said at the start, by `presets show` and on the app's board (preset_warnings). Order: project file < preset < command line (a
+preset's option wins over a project's .sandbox-ai.json one, the command line over both: merge_config puts the file's
+options first); your defaults, the security mode and the administrator's policy apply as always.
 
 A preset never holds a secret: options only name them (--secret-env NAME, --git-token-secret URL=NAME), and
 options that copy a login in are refused. Format (JSON):

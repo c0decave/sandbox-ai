@@ -1,4 +1,4 @@
-# Part 5 of 5 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
+# Part 5 of 6 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
 # it and before the part after it, so that the names are the ones of mcp.py.
 def detach(name, start, helper=None, live=False, out=print):
     """`sandbox-ai mcp detach NAME START [--live]`: the server out of the start's options (its later starts); with
@@ -86,8 +86,9 @@ class LauncherVersion(argparse._VersionAction):
         pass
 
 
-def server_list(served=None):
-    """`mcp list --json`: [{"name", "status" (running: one of its instances runs), "command", "serves", "limits" (its
+def server_list(served=None, only=None):
+    """`mcp list --json` (ONLY: of that server alone, `mcp show`; each file it reads for every server read once,
+    listing_reads): [{"name", "status" (running: one of its instances runs), "command", "serves", "limits" (its
     defaults, for every start; None for a helper), "instances": [{"instance", "status", "limits", "started_for",
     "leftover" (why no start uses it any more, else None)}] (the running ones: NAME, and NAME.HASH of starts with limits
     of their own), "kind" (image, rootfs, command, helper),
@@ -95,7 +96,12 @@ def server_list(served=None):
     gives), "last_problem" ({time, what, why, fix}: what ended or failed its processes last; None), "below_recommended"
     ({key: value} of the limits below what its catalog entry recommends: `mcp set NAME --recommended`), "newer"
     (newer_pin: the newer image its catalog pins, `mcp update NAME`; None), "catalog", "catalog_source", "signed"}]."""
-    served = {} if served is None else served
+    with listing_reads():
+        return listed_servers({} if served is None else served, only)
+
+
+def listed_servers(served, only):
+    """server_list's work, inside its listing_reads."""
     found = []
     registry = []  # (the runs that live, read once and only when a server runs)
 
@@ -111,15 +117,21 @@ def server_list(served=None):
     except (OSError, ValueError):
         own = set()
     for name, d in sorted(definitions().items()):
+        if only is not None and name != only:
+            continue
         defaults = default_limits(d)
         running = []
-        older = older_instances(name, d) if image_kind(d) else []
-        for instance in instances(name):
+        # (its instances listed once: the running ones, and all of them for their last problems and refusals)
+        alive, every = instances(name), instances(name, include_stopped=True)
+        problems = {instance: last_problem(instance) for instance in every}
+        older = older_instances(name, d, alive) if image_kind(d) else []
+        for instance in alive:
             state = load_state(instance)
             limits = state.get("limits") if isinstance(state.get("limits"), dict) else \
                 defaults if instance == name else None
             running.append({"instance": instance, "status": "running", "limits": limits,
-                            "started_for": state.get("started_for"), "last_problem": last_problem(instance),
+                            "started_for": state.get("started_for"),
+                            "last_problem": problems[instance] if instance in problems else last_problem(instance),
                             # Why nothing uses it any more (started for a start that has ended), else None.
                             "leftover": leftover(instance),
                             # It runs an older image (or rootfs) than its definition names: mcp restart NAME.
@@ -134,7 +146,7 @@ def server_list(served=None):
                             **({"linked": {key: state["service_link"].get(key) for key in ("service", "port", "run")}}
                                if isinstance(state.get("service_link"), dict) else {})})
         # What ended or failed its processes last (mcp.py's watch), of any of its instances, running or not.
-        problems = [p for p in (last_problem(i) for i in instances(name, include_stopped=True)) if p]
+        problems = [p for p in problems.values() if p]
         problem = max(problems, key=lambda p: str(p.get("time") or "")) if problems else None
         found.append({"name": name, "status": "running" if running else "stopped",
                       "command": (burp_module().label(d) if "burp" in d else
@@ -166,7 +178,7 @@ def server_list(served=None):
                       else None,
                       # What its network rules refused last (the newest 5; mcp show: 20) and what was released while
                       # it runs (sandbox-ai mcp allow): the app's Properties show them.
-                      "refused": refused_records(name, 5) if image_kind(d) else [],
+                      "refused": refused_records(name, 5, every) if image_kind(d) else [],
                       # (reached at its endpoint: no container, no network of its own - nothing to release)
                       "endpoint": bool(d.get("endpoint")),
                       # A remote server's login (never a token): {"needed", "logged_in", "expires_at", ...}.
@@ -174,7 +186,7 @@ def server_list(served=None):
                       # What it is made for and is not given here (a device, Tor): a word, not a failure.
                       "needs": server_needs(d, behind=next((vpn_type(i["vpn"]) for i in running if i.get("vpn")),
                                                            None)),
-                      "released": {i: released_of(i) for i in instances(name) if released_of(i)}
+                      "released": {i: released for i in alive for released in (released_of(i),) if released}
                       if image_kind(d) else {},
                       **origin(name, d)})
     return found
@@ -184,7 +196,7 @@ def show(name, as_json=False, out=print):
     """`mcp show NAME`: server NAME as `mcp list --json` has it (server_list), its folders as people read them - the
     start's workspace, its own folder and where that is - its network, limits and variables. ValueError for a name
     defined nowhere."""
-    found = next((entry for entry in server_list() if entry["name"] == name), None)
+    found = next((entry for entry in server_list(only=name) if entry["name"] == name), None)
     if found is None:
         raise ValueError(f"no MCP server {name}; sandbox-ai mcp list shows them")
     if found["kind"] in ("image", "rootfs"):
@@ -340,7 +352,9 @@ def logs(name, lines=LOGS_LINES, follow=False, as_json=False, out=print, rounds=
                        "refused": refused_of(instance, LOGS_CALLS),
                        "last_problem": last_problem(instance)})
     if as_json:
-        out(json.dumps({"name": name, "instances": report}, indent=2))
+        # (--follow: JSON lines - this one, then {"instance", "line"} for each line that comes; the raw lines after
+        # the document were no JSON - review 0.2.92 mcp r2)
+        out(json.dumps({"name": name, "instances": report}, **({} if follow else {"indent": 2})))
     else:
         if not report:
             out(printable(f"{name}: no log yet - it has not run on this machine (its log will be "
@@ -386,7 +400,7 @@ def logs(name, lines=LOGS_LINES, follow=False, as_json=False, out=print, rounds=
                 continue
             end, inode = look["end"], look["inode"]
             for line in look["lines"]:
-                out(printable(line))
+                out(json.dumps({"instance": report[0]["instance"], "line": line}) if as_json else printable(line))
     except KeyboardInterrupt:
         pass
     return 0
@@ -648,6 +662,14 @@ def check_server_run(name, servers, backend, vpn, timeout, shake, out, calls, ru
     return {**row, "result": "ok", "tools": len(tools), "tool_names": tools[:200], **({"needs": needs} if needs else {})}
 
 
+def asked_here():
+    """fixes.on_terminal (a test keeps both the same): standard input and standard error are a terminal."""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty() and sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def list_fixes_offered(found, fixes=None):
     """After `mcp list`'s notes, on a terminal: each one sandbox-ai can do asked once and done right there - limits
     below the catalog's raised (mcp set NAME --recommended), a newer image of its catalog taken (mcp update NAME),
@@ -656,6 +678,8 @@ def list_fixes_offered(found, fixes=None):
     if not any(e.get("below_recommended") or e.get("newer") or e.get("older") or
                any(i.get("leftover") for i in e.get("instances") or []) for e in found):
         return []  # (nothing to offer: the launcher, 2 MB, stays unloaded - performance round 5)
+    if fixes is None and not asked_here():
+        return []  # (nowhere to ask - fixes.on_terminal: the launcher stays unloaded for it too, performance 0.2.92)
     fixes = fixes or getattr(launcher(), "FIXES", None)
     if fixes is None or not fixes.on_terminal():
         return []
@@ -1175,13 +1199,51 @@ def burp_cli(a):
     return 0 if found["ok"] else 1
 
 
-def parser():
-    """The parser of `sandbox-ai mcp` (cli)."""
+class SkippedParser:
+    """A command's parser that parser(only=) does not make: whatever is asked of it is taken and dropped."""
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: self
+
+
+SKIPPED = SkippedParser()
+
+
+class OneCommand:
+    """parser(only=NAME)'s subcommands: NAME's parser made as ever, every other one skipped (SKIPPED)."""
+
+    def __init__(self, commands, only):
+        self.commands, self.only, self.made = commands, only, False
+
+    def add_parser(self, name, **kwargs):
+        if name != self.only:
+            return SKIPPED
+        self.made = True
+        return self.commands.add_parser(name, **kwargs)
+
+
+def command_parser(argv):
+    """The parser that parses ARGV of `sandbox-ai mcp`: one with only the command ARGV names (parser(only=): its
+    options as ever - `mcp list` parsed with 30 commands' 150 options, 8 ms), else the whole parser (no command
+    first, an unknown one: its choices are what an error names)."""
+    first = argv[0] if argv else None
+    if isinstance(first, str) and first and not first.startswith("-"):
+        found = parser(only=first)
+        if found is not None:
+            return found
+    return parser()
+
+
+def parser(only=None):
+    """The parser of `sandbox-ai mcp` (cli). ONLY: the parser of that command alone (command_parser) - None where
+    there is no command of that name."""
     parser = argparse.ArgumentParser(prog="sandbox-ai mcp", formatter_class=help_style,
                                      description="Manage local MCP servers that run in their own sandboxes. Agents use "
                                                  "them with --mcp NAME.")
     parser.add_argument("-V", "--version", action=LauncherVersion)
     commands = parser.add_subparsers(dest="command", required=True)
+    if only is not None:
+        commands = OneCommand(commands, only)
     listing = commands.add_parser("list", help="Defined servers, their status and the starts they serve")
     pinned = commands.add_parser("tools", help="The tool definitions pinned for a project (a change is asked)",
                                  description="The MCP tool definitions pinned for a project: a later change of a "
@@ -1210,8 +1272,9 @@ def parser():
                             "conversation)")
     start.add_argument("-j", "--json", action="store_true",
                        help="the result as JSON (for programs); a refusal with its fixes")
-    starts_module().module("sessions").add_again_options(start)  # (with --restart: what the restart does with them)
-    starts_module().module("sessions").add_kept_options(start)  # (so too: what you kept 'always', R2-7)
+    if start is not SKIPPED:
+        starts_module().module("sessions").add_again_options(start)  # (with --restart: what the restart does with them)
+        starts_module().module("sessions").add_kept_options(start)  # (so too: what you kept 'always', R2-7)
     attaching = commands.add_parser("attach", help="Connect a server to an agent start (kept for its later starts)",
                                     usage="sandbox-ai mcp attach NAME START [--live | --restart] [--json]\n"
                                           "       sandbox-ai mcp attach --helper AGENT START --live [--json]")
@@ -1234,8 +1297,9 @@ def parser():
                                 "of the session, the agent's /mcp/NAME; the default), empty (only the server sees "
                                 "it) or workspace (the start's project); repeatable")
     attaching.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
-    starts_module().module("sessions").add_again_options(attaching)  # (with --restart: as resume --restart has them)
-    starts_module().module("sessions").add_kept_options(attaching)  # (so too: what you kept 'always', R2-7)
+    if attaching is not SKIPPED:
+        starts_module().module("sessions").add_again_options(attaching)  # (with --restart: as resume --restart has them)
+        starts_module().module("sessions").add_kept_options(attaching)  # (so too: what you kept 'always', R2-7)
     detaching = commands.add_parser("detach", help="take a server from an agent start",
                                               description="Take a server from an agent start (and with --live from "
                                                           "its running sandbox now).",
@@ -1303,7 +1367,8 @@ def parser():
     allowing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     changing = commands.add_parser("change", help="An attached server's limits and folders for a running start, now",
                                    description=change_module().DESCRIPTION)
-    change_module().add_arguments(changing)
+    if changing is not SKIPPED:
+        change_module().add_arguments(changing)
     logging = commands.add_parser(
         "logs", help="What went wrong: its error output, failed calls, ends, refusals",
         description="Server NAME's logs in one place, for it and each of its instances (NAME.HASH): the newest lines "
@@ -1653,11 +1718,13 @@ def parser():
                                               "--copy-image sends); it counts only when Podman then has REF, the "
                                               "server's pinned image.")
     loading.add_argument("ref", metavar="REF", help="REGISTRY/PATH@sha256:DIGEST")
+    if only is not None and not commands.made:
+        return None
     return parser
 
 
 def cli(argv):
-    a = parser().parse_args(argv)
+    a = command_parser(argv).parse_args(argv)
     if a.command == "tools":  # mcp_pins.py, with the same options
         return pins_module().main(list(argv[1:]))
     if a.command == "change":  # mcp_change.py, with the same options
@@ -1814,12 +1881,13 @@ def cli(argv):
             print(json.dumps(result, indent=2))
         return 0
     if a.command == "list":
-        try:
-            served = serving()
-        except (OSError, ValueError) as exc:  # the starts could not be read: the servers are listed anyway
-            print(f"sandbox-ai mcp: the starts they serve are unknown: {exc}", file=sys.stderr)
-            served = {}
-        found = server_list(served)
+        with listing_reads():  # (one look at each server's state for the starts they serve and the rows: status)
+            try:
+                served = serving()
+            except (OSError, ValueError) as exc:  # the starts could not be read: the servers are listed anyway
+                print(f"sandbox-ai mcp: the starts they serve are unknown: {exc}", file=sys.stderr)
+                served = {}
+            found = server_list(served)
         if a.json:
             print(json.dumps(found, indent=2))
             return 0
@@ -2055,288 +2123,10 @@ def attach_next_offered(name, start, result, fixes=None):
     return None
 
 
-# --- what ended a server's process: its container's out-of-memory kills, its process limit, a full /tmp -------------
-#
-# Each connection's container (or Bubblewrap scope) runs under `mcp.py --internal-watch DIR INSTANCE TMP -- COMMAND`:
-# the command with its stdin and stdout as they are (the MCP connection), and beside it a look at the container's
-# cgroup every WATCH_INTERVAL seconds - memory.events (oom_kill), pids.events (max) and memory.stat (shmem: the files
-# of its tmpfs /tmp and /dev/shm). What it sees, and an exit that was not asked for, becomes a safeguards record in the
-# instance's state directory (DIR/safeguards.jsonl: `sandbox-ai safeguards --all`, `mcp list`, the app's MCP page),
-# with the reason and the fix - instead of the agent seeing only "crashed". A renderer the kernel killed inside a
-# browser's container is seen even while the server runs on.
-
-WATCH_INTERVAL = 2.0
-WATCH_FILE = "safeguards.jsonl"
-WATCH_KIND = "mcp-server"
-CGROUP_ROOT = Path("/sys/fs/cgroup")
-_safeguards = None
-
-
-def safeguards_module():
-    global _safeguards
-    if _safeguards is None:
-        spec = importlib.util.spec_from_file_location("safeguards_for_mcp", HERE / "safeguards.py")
-        with LOADING:
-            if _safeguards is None:
-                loaded = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(loaded)
-                _safeguards = loaded
-    return _safeguards
-
-
-def process_cgroup(pid, proc=None, root=None):
-    """The cgroup (v2) directory of process PID, or None: its container's scope (libpod-ID.scope, or a systemd-run
-    scope run-*.scope) when it lies in one, never one of this host's own slices."""
-    proc, root = proc or PROC, root or CGROUP_ROOT
-    try:
-        text = (Path(proc) / str(pid) / "cgroup").read_text()
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith("0::/"):
-            path = Path(root) / line[4:]
-            for candidate in (path, *path.parents):
-                if candidate.name.endswith(".scope") and candidate.name.startswith(("libpod-", "run-")):
-                    return candidate
-                if candidate == Path(root):
-                    break
-    return None
-
-
-def cgroup_counters(directory):
-    """{"oom_kill", "pids_max", "shmem", "peak"} of the cgroup DIRECTORY (what it has; {} when it is gone)."""
-    found = {}
-    for name, key, field in (("memory.events", "oom_kill", "oom_kill"), ("pids.events", "pids_max", "max"),
-                             ("memory.stat", "shmem", "shmem")):
-        try:
-            for line in (Path(directory) / name).read_text().splitlines():
-                word, _, value = line.partition(" ")
-                if word == field and value.strip().isdigit():
-                    found[key] = int(value)
-        except OSError:
-            continue
-    try:
-        found["peak"] = int((Path(directory) / "memory.peak").read_text().strip())
-    except (OSError, ValueError):
-        pass
-    return found
-
-
-def mib_text(count):
-    return f"{count / (1 << 20):.0f} MiB"
-
-
-class ContainerWatch:
-    """What happens to one connection's container (or scope): see the module's notes above (--internal-watch)."""
-
-    def __init__(self, directory, instance, tmp, limits=None, clock=time.monotonic):
-        self.directory, self.instance, self.tmp = Path(directory), instance, tmp
-        self.limits = limits or {}
-        self.server = server_of(instance)
-        self.seen, self.cgroup, self.tmp_said, self.records = {}, None, False, []
-        self.clock = clock
-
-    def record(self, what, why, fix, details=None):
-        S = safeguards_module()
-        entry = S.record(WATCH_KIND, what, why, fix, run=f"mcp-{self.instance}", target=self.server,
-                         details={"instance": self.instance, **(details or {})})
-        self.records.append(entry)
-        with contextlib.suppress(OSError):
-            S.append(self.directory / WATCH_FILE, [entry])
-        return entry
-
-    def fix(self, key, value):
-        option = {"memory": "--memory", "pids": "--pids", "tmp": "--tmp"}[key]
-        return (f"sandbox-ai mcp set {self.server} {option} {value} (every start; the catalog's: --recommended), or for "
-                f"one start --mcp-limits {self.server}:{key}={value} (the board: its MCP node)")
-
-    def look(self, counters):
-        """Compare COUNTERS (cgroup_counters) with the last look: new kills, the process limit hit, /tmp nearly full."""
-        memory, pids = self.limits.get("memory", "?"), self.limits.get("pids", "?")
-        kills = counters.get("oom_kill", 0) - self.seen.get("oom_kill", 0)
-        if kills > 0:
-            bigger = f"{2 * size_mib(memory) // 1024 or 1}g" if size_mib(memory) else "2g"
-            self.record(f"out of memory: the kernel ended {kills} process{'es' if kills > 1 else ''} of MCP server "
-                        f"{self.instance}", f"its memory limit {memory} is used up (a browser's renderer is the first "
-                        "to go: its page crashes, the server says it crashed)" + (
-                            f"; its /tmp holds {mib_text(counters['shmem'])} of it" if counters.get("shmem") else ""),
-                        self.fix("memory", bigger), {"oom_kills": counters.get("oom_kill", 0), "memory": memory})
-        hits = counters.get("pids_max", 0) - self.seen.get("pids_max", 0)
-        if hits > 0:
-            self.record(f"process limit: MCP server {self.instance} could not start a process or thread",
-                        f"its process limit {pids} is reached ({hits} refusal{'s' if hits > 1 else ''}): a program "
-                        "that cannot start a thread fails or crashes", self.fix("pids", 512 if str(pids) != "512" else 1024),
-                        {"pids_refused": counters.get("pids_max", 0), "pids": pids})
-        tmp = size_mib(self.tmp)
-        if tmp and not self.tmp_said and counters.get("shmem", 0) >= tmp * (1 << 20) * 0.9:
-            self.tmp_said = True
-            self.record(f"/tmp full: MCP server {self.instance}'s /tmp ({self.tmp}) is nearly full",
-                        f"its /tmp and shared memory hold {mib_text(counters['shmem'])} of {self.tmp}: a program "
-                        "writing there (a browser's profile, cache, shared memory, screenshots) fails or crashes",
-                        self.fix("tmp", f"{max(256, tmp * 4)}m"), {"shmem": counters["shmem"], "tmp": self.tmp})
-        self.seen = {**self.seen, **{k: v for k, v in counters.items() if k in ("oom_kill", "pids_max")}}
-
-    def log_fix(self):
-        """Where the server's own output is, as a path that is there: its supervisor.log, else the newest part of it
-        rotated away (supervisor.log.TIME[.gz]); else that it has none and why (never a path that is not there: the
-        user's `cat .../mcp/binwalk/supervisor.log` said No such file or directory)."""
-        log = self.directory / "supervisor.log"
-        if log.is_file():
-            return f"read the server's log: {log}"
-        parts = sorted(self.directory.glob("supervisor.log.*"))
-        if parts:
-            return f"read the server's log: {parts[-1]} (the newest part kept)"
-        space = statedirs_module().space(self.directory)
-        return (f"its log was never written in {self.directory} (" + (statedirs_module().space_text(space) if space
-                                                                     else "that folder cannot be read")
-                + "); the launcher's own log: "
-                + str(Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai"
-                      / "launcher.log"))
-
-    def ended(self, code, asked, said=""):
-        """The command ended with CODE; ASKED: its end was asked for (the connection closed); SAID: the end of what it
-        wrote to its error output (Podman's own error line). An end that was not asked for is recorded with what it
-        means (137: SIGKILL, mostly the out-of-memory killer; 125: Podman did not start the container - its own line,
-        and "no space left on device" named as a full file system)."""
-        if asked or code == 0:
-            return None
-        killed = any(r["kind"] == WATCH_KIND and "out of memory" in r["what"] for r in self.records)
-        lines = [line.strip() for line in str(said or "").splitlines() if line.strip()]
-        line = next((x for x in reversed(lines) if x.lower().startswith("error")), lines[-1] if lines else "")
-        line = shown_text(line)[-400:] if line else ""
-        if code == 137:
-            why = ("ended by SIGKILL (exit status 137): " + ("the kernel's out-of-memory killer (see above)" if killed
-                   else f"most likely the out-of-memory killer, at its memory limit {self.limits.get('memory', '?')}"))
-            fix = self.fix("memory", "2g")
-        elif code == 125:
-            full = "no space left on device" in line.lower() or "disk quota exceeded" in line.lower()
-            why = ("podman could not start its container (exit status 125)" + (f": {line}" if line else "")
-                   + ("; a file system Podman writes is full - its image store (podman info: GraphRoot) or its run "
-                      "directory (RunRoot, under XDG_RUNTIME_DIR: a tmpfs mostly) - or out of inodes" if full else ""))
-            fix = (("free space there (df -h and df -i on those folders; sandbox-ai gc --check shows what sandbox-ai "
-                    "can free), then use the server again; ") if full else "") + self.log_fix()
-        elif re.search(r"cgroup|cannot set limits|controller", line, re.IGNORECASE):
-            # Podman (crun) refused a limit this host does not let it set: every connection ends so.
-            why = f"podman could not start its container (exit status {code}): {line}"
-            fix = ("this host does not let rootless Podman set that limit (sandbox-ai doctor shows the cgroup "
-                   "delegation; `loginctl enable-linger` gives a systemd user session); sandbox-ai leaves out the "
-                   "limits it knows are not enforced - check it with sandbox-ai mcp check " + self.server)
-        else:
-            why = f"it ended with exit status {code}" + (f": {line}" if line else "")
-            fix = self.log_fix()
-        return self.record(f"MCP server {self.instance}'s process ended while it was used", why, fix,
-                           {"exit": code})
-
-
-def container_pid(cidfile, run=None, wait=30.0, sleep=time.sleep):
-    """The host PID of the container whose ID podman wrote into CIDFILE (podman inspect), or None."""
-    run = run or (lambda command: subprocess.run(command, capture_output=True, text=True, timeout=30))
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        try:
-            ident = Path(cidfile).read_text().strip()
-        except OSError:
-            ident = ""
-        if re.fullmatch(r"[0-9a-f]{12,64}", ident):
-            try:
-                result = run(["podman", "inspect", "--format", "{{.State.Pid}}", ident])
-            except (OSError, subprocess.SubprocessError):
-                return None
-            value = (result.stdout or "").strip()
-            if result.returncode == 0 and value.isdigit() and int(value) > 0:
-                return int(value)
-        sleep(0.5)
-    return None
-
-
-def with_cidfile(command, cidfile):
-    """(COMMAND with --cidfile=CIDFILE in its podman run line, CIDFILE), or (COMMAND, None) without one. The run line
-    is the command itself, or behind a VPN the one vpn.py's guard runs (as podman create; the guard takes a --cidfile
-    as it takes every option that chooses no network)."""
-    at = next((index for index in range(len(command) - 1)
-               if Path(command[index]).name == "podman" and command[index + 1] == "run"), None)
-    if at is None:
-        return list(command), None
-    return [*command[:at + 2], f"--cidfile={cidfile}", *command[at + 2:]], cidfile
-
-
-def watch_main(argv):
-    """mcp.py --internal-watch DIR INSTANCE TMP MEMORY PIDS -- COMMAND: COMMAND (podman run ..., or the Bubblewrap
-    scope's systemd-run) with this process's stdio, watched (ContainerWatch). Its exit status is COMMAND's."""
-    if len(argv) < 7 or argv[5] != "--":
-        print("usage: mcp.py --internal-watch DIR INSTANCE TMP MEMORY PIDS -- COMMAND", file=sys.stderr)
-        return 2
-    directory, instance, tmp, memory, pids, command = argv[0], argv[1], argv[2], argv[3], argv[4], argv[6:]
-    watch = ContainerWatch(directory, instance, tmp, {"memory": memory, "pids": pids})
-    folder = Path(directory) / "watch"
-    command, cidfile = with_cidfile(command, folder / f"{os.getpid()}-{time.monotonic_ns()}.cid")
-    if cidfile is not None:
-        with contextlib.suppress(OSError):
-            folder.mkdir(mode=0o700, exist_ok=True)
-    # Its error output passed on as it comes (the server's log) and its end kept: Podman's own error line goes into
-    # the record of an end that was not asked for (ContainerWatch.ended). Standard input and output stay the MCP
-    # connection's.
-    child = subprocess.Popen(command, stderr=subprocess.PIPE)
-    tail = bytearray()
-
-    def passing():
-        while True:
-            try:
-                chunk = os.read(child.stderr.fileno(), 65536)
-            except OSError:
-                return
-            if not chunk:
-                return
-            with contextlib.suppress(OSError):
-                os.write(2, chunk)
-            tail.extend(chunk)
-            del tail[:-4096]
-    passer = threading.Thread(target=passing, daemon=True, name="mcp-watch-stderr")
-    passer.start()
-    asked = []
-
-    def forward(signum, _frame):
-        asked.append(signum)
-        with contextlib.suppress(OSError):
-            child.send_signal(signum)
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, forward)
-
-    def watching():
-        pid = container_pid(cidfile) if cidfile else None
-        own = process_cgroup(os.getpid())
-        deadline = time.monotonic() + 10
-        while child.poll() is None:
-            if watch.cgroup is None and (pid or not cidfile):
-                found = process_cgroup(pid or child.pid)
-                if found is not None and found != own:
-                    watch.cgroup = found
-                    watch.seen = cgroup_counters(found)  # what was before it is not this connection's
-                elif not cidfile and time.monotonic() > deadline:
-                    return  # no scope of its own (no systemd): nothing to watch
-            elif watch.cgroup is not None:
-                counters = cgroup_counters(watch.cgroup)
-                if counters:
-                    watch.look(counters)
-            time.sleep(WATCH_INTERVAL)
-    threading.Thread(target=watching, daemon=True, name="mcp-watch").start()
-    code = child.wait()
-    passer.join(5)  # (what it wrote last; a process it left behind holding the pipe is not waited for)
-    if watch.cgroup is not None:  # the last look, when it is still there
-        counters = cgroup_counters(watch.cgroup)
-        if counters:
-            watch.look(counters)
-    watch.ended(code if code >= 0 else 128 - code, bool(asked), bytes(tail).decode(errors="replace"))
-    if cidfile is not None:
-        with contextlib.suppress(OSError):
-            cidfile.unlink()
-    return code if code >= 0 else 128 - code
-
-
 def watched(directory, instance, definition, command):
     """COMMAND (one connection's container or Bubblewrap scope) under --internal-watch."""
     limits = default_limits(definition) or {}
-    return [*cached_script("mcp.py"), "--internal-watch", str(directory), instance,
+    return [*cached_script(LOG_READER), "--internal-watch", str(directory), instance,
             str(limits.get("tmp", "64m")), str(limits.get("memory", "?")), str(limits.get("pids", "?")), "--",
             *command]
 

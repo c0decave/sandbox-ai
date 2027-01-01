@@ -201,19 +201,27 @@ def old_layout_hint(name, before):
 CHECKOUT_UNASKED = re.compile(r"it is a git checkout; update it with git")
 
 
-def update_args(info, version=None):
+def update_args(info, version=None, allow_downgrade=False):
     """`sandbox-ai update ...` for an installation (INSTALLATION info): the same kind of installation as before
-    (a user one stays the user's, even for root; a system one keeps its prefix)."""
+    (a user one stays the user's, even for root; a system one keeps its prefix). ALLOW_DOWNGRADE: an older release
+    than the one installed is taken too (its own --allow-downgrade)."""
     if version is not None and not VERSION.fullmatch(version):
         raise ValueError("--version expects X.Y.Z")
     if info["kind"] == "checkout":
-        if version is not None:
-            raise ValueError("--version is for a release: a checkout follows its branch (its own update: git pull "
-                             "--ff-only, then ./install.sh --from .)")
+        if version is not None or allow_downgrade:
+            raise ValueError(f"{'--version' if version is not None else '--allow-downgrade'} is for a release: a "
+                             "checkout follows its branch (its own update: git pull --ff-only, then ./install.sh "
+                             "--from .)")
         return ["update", "--yes"]  # (unasked: nobody answers a question over SSH)
     mode = (["--user"] if info["kind"] == "user" else ["--system", "--prefix", info["prefix"]]
             if info["kind"] == "system" else [])
-    return ["update", *(["--version", version] if version else []), *mode]
+    return ["update", *(["--version", version] if version else []), *(["--allow-downgrade"] if allow_downgrade else []),
+            *mode]
+
+
+# What a host's own update says when it refuses a release older than the one installed (install.sh, package_update):
+# its --allow-downgrade, which `hosts update` hands on (review 0.2.92 hosts r1, F1: an option hosts update lacked).
+DOWNGRADE_REFUSED = "--allow-downgrade installs it anyway"
 
 
 def not_installed(status, err):
@@ -522,10 +530,11 @@ def update_mode(name, mode, at=None, path=None, runner=subprocess.run):
     if isinstance(found, dict) and found.get("mode") in UPDATE_MODES:
         result.update(mode=found["mode"], status={key: found.get(key) for key in (
             "mode", "window", "kind", "manual", "last_check", "next_check", "timer", "installed")})
-        kept = load_statuses()
-        if name in kept and isinstance(kept[name], dict):
-            kept[name]["update_mode"] = found["mode"]
-            save_statuses(kept)
+        with status_lock():  # (another process's status kept meanwhile stays: R2B-5; review 0.2.92 hosts r1, F4)
+            kept = load_statuses()
+            if name in kept and isinstance(kept[name], dict):
+                kept[name]["update_mode"] = found["mode"]
+                save_statuses(kept)
     elif status == 2 and ("Usage: install.sh" in (err or "") or "unknown" in (err or "")):
         result["error"] = (f"{name}: the sandbox-ai there has no update mode yet (0.1.122 or later): update it first "
                            f"(sandbox-ai hosts update {name})")
@@ -535,7 +544,7 @@ def update_mode(name, mode, at=None, path=None, runner=subprocess.run):
 
 
 def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from_here=False, terminal=False,
-           installation_=None, fix=False):
+           installation_=None, fix=False, allow_downgrade=False):
     """Update sandbox-ai on host NAME with its own `sandbox-ai update` (install.sh's signed update), as the same
     kind of installation. SUDO (None: the host's update_sudo): as `sudo -n`, which never asks for a password.
     {"name", "before", "after", "changed", "kind", "installation", "sudo", "error", "needs_sudo", "needs_password",
@@ -547,7 +556,9 @@ def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from
     the one the host's commands run (OWN_COMMAND: the user's own first, as a terminal there finds it). "fix": what
     the update lacks, done with FIX (hosts update --fix): "checkout" (a checkout too old to pull itself: git pull
     --ff-only and ./install.sh --from . there, over this connection), "from-here" (no release to take, or an
-    installer too old for it: this machine's copy) - never a line to copy (dead-end audit r8, C8-3)."""
+    installer too old for it: this machine's copy) - never a line to copy (dead-end audit r8, C8-3). ALLOW_DOWNGRADE:
+    a release older than the installed one is taken too (its own update's --allow-downgrade; "fix": "downgrade" when
+    it refused one without)."""
     entry = {} if name == LOCAL else load(path).get(name)
     if entry is None:
         raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
@@ -584,8 +595,9 @@ def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from
     if from_here:
         if name == LOCAL:
             raise ValueError("--from-here is for another host (this machine updates with: sandbox-ai update)")
-        if version is not None:
-            raise ValueError("--from-here installs this machine's version; --version is for the signed release")
+        if version is not None or allow_downgrade:
+            raise ValueError(f"--from-here installs this machine's version; "
+                             f"{'--version' if version is not None else '--allow-downgrade'} is for the signed release")
         here = module_version()
         if version_key(info["version"]) and version_key(here) and version_key(info["version"]) > version_key(here):
             result["error"] = (f"{name} runs sandbox-ai {info['version']}, newer than this machine's {here}: not "
@@ -607,7 +619,7 @@ def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from
                       from_here=True, mode=mode, prefix=done.get("prefix") or (info.get("prefix") if mode == "system" else None))
         result["notes"] += ["from this machine's copy (hosts install --from-here)", *done.get("notes", [])]
         return result
-    args = update_args(info, version)
+    args = update_args(info, version, allow_downgrade)
     use_sudo = bool(entry.get("update_sudo")) if sudo is None else bool(sudo)
     if use_sudo and str(entry.get("ssh", "")).startswith("root@"):
         use_sudo = False
@@ -649,6 +661,11 @@ def update(name, version=None, sudo=None, path=None, runner=subprocess.run, from
             result["error"] = (f"{name}: sandbox-ai {printable(info['version'])} there is a git checkout "
                                f"({printable(info.get('path') or '?')}) too old to update its checkout by itself: "
                                "nothing was changed there")
+        elif DOWNGRADE_REFUSED in said and not allow_downgrade:
+            result["fix"] = "downgrade"
+            result["error"] = (f"{failure(status, out, err).replace(DOWNGRADE_REFUSED, '').rstrip(' ;.')}; sandbox-ai "
+                               f"hosts update {name}{f' --version {version}' if version else ''} --allow-downgrade "
+                               "installs it anyway")
         else:
             result["error"] = failure(status, out, err)
             if "no published release" in said or RELEASE_UNREACHED.search(said) or \
@@ -698,6 +715,10 @@ def finish_update(name, result, path=None, runner=subprocess.run, newest=False, 
     found = VERSION.search(out) if status == 0 else None
     result["after"] = found.group(0) if found else None
     result["changed"] = bool(result["after"]) and result["after"] != result["before"]
+    where = result.get("installation") or {}
+    if result["changed"] and str(where.get("path") or "").endswith(f"/versions/{result['before']}"):
+        # (an install.sh installation: the new version's folder, not the one before - review 0.2.92 hosts r1, F6)
+        where["path"] = where["path"][:-len(str(result["before"]))] + result["after"]
     if status != 0:
         result["error"] = "updated, but the version could not be read afterwards: " + failure(status, out, err)
     refresh_status(name, path, runner, newest)
@@ -715,9 +736,9 @@ def refresh_status(name, path=None, runner=subprocess.run, newest=False):
     forget_status(name)
 
 
-def update_terminal(name, version=None, path=None, runner=subprocess.run, installation_=None):
+def update_terminal(name, version=None, path=None, runner=subprocess.run, installation_=None, allow_downgrade=False):
     """argv of the update of host NAME in a terminal, where sudo may ask for the password (ssh -tt ... sudo);
-    INSTALLATION_: as update's."""
+    INSTALLATION_, ALLOW_DOWNGRADE: as update's."""
     executable = None
     if installation_ is not None:
         found = installations(name, path, runner)
@@ -732,5 +753,5 @@ def update_terminal(name, version=None, path=None, runner=subprocess.run, instal
     why = not_updatable(name, info)
     if why:
         raise ValueError(why)
-    return argv(name, update_args(info, version), tty=True, path=path,
+    return argv(name, update_args(info, version, allow_downgrade), tty=True, path=path,
                 sudo="prompt" if info["kind"] not in ("user", "checkout") else None, executable=executable)

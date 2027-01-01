@@ -33,11 +33,6 @@ import shutil
 import shlex
 import signal
 import socket
-if __name__ == "__main__":
-    # In the sandbox ssl is loaded at the start, before anything is restricted (the proxy's TLS). The host's launcher
-    # loads this file for the helpers both sides share: its functions import ssl where they need it (4 ms of every
-    # command that loads the launcher).
-    import ssl  # noqa: F401
 import stat
 import struct
 import subprocess
@@ -311,6 +306,7 @@ PARTS = (
     "runtime_20_publish_check.py",
     "runtime_21_package_guard.py",
     "runtime_22_attribution.py",
+    "runtime_23_windows_landlock.py",  # (also right after part 0 alone: WINDOW_ENTRIES)
 )
 
 
@@ -329,13 +325,42 @@ class RuntimeParts:
 
 
 # The entry points of the terminal - its relays (those of a sandbox started before their own file, TERMINAL_RELAY_PATH)
-# and the clients that macOS's `podman exec` runs at every attach and shell - need part 0 alone.
+# and the clients that macOS's `podman exec` runs at every attach and shell - and the control socket's client (macOS:
+# every `sandbox-ai net`, mode, approvals, spend ... of a run) need part 0 alone.
 TERMINAL_ENTRIES = ("--internal-attach-relay", "--internal-shell-relay", "--internal-attach-client",
-                    "--internal-shell-client", "--internal-attach-probe")
+                    "--internal-shell-client", "--internal-attach-probe", "--internal-control-client")
 
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in TERMINAL_ENTRIES:
+# The entry points of the sandbox's tmux windows - the agent's confinement (at every agent's start, a companion's and a
+# restart's), the shell window's exclusive terminal, the agent's exit and the session's end - need part 0 and the last
+# part (Landlock and the windows) alone: in a sandbox ~300 -> ~60 ms of CPU and 35 -> 22 MiB for each of them.
+WINDOW_ENTRIES = ("--internal-confine-agent", "--internal-exclusive-tty", "--internal-agent-exit",
+                  "--internal-record-end")
+
+# `--untrusted` (a command of the sandbox confined by Landlock, as often as the agent asks for one) is of the last part
+# too: ~300 -> ~50 ms of CPU and 35 -> 22 MiB before the command runs.
+UNTRUSTED_ENTRIES = ("--untrusted",)
+
+# The guard (`--internal-guard`: inside Firejail, before the agent, at every start) checks Firejail, takes the relays,
+# applies the system call filter and starts tmux: parts 0 to 4 and the last one hold all it calls (its checks are
+# those lines, unchanged) - ~300 -> ~110 ms of CPU on the way to every agent's start.
+GUARD_ENTRIES = ("--internal-guard",)
+GUARD_PARTS = 5  # PARTS[:GUARD_PARTS] and the last part
+
+_ENTRY = sys.argv[1] if __name__ == "__main__" and len(sys.argv) > 1 else None
+if _ENTRY in TERMINAL_ENTRIES:
     RuntimeParts.run_part(PARTS[0])
+elif _ENTRY in WINDOW_ENTRIES + UNTRUSTED_ENTRIES:
+    RuntimeParts.run_part(PARTS[0])
+    RuntimeParts.run_part(PARTS[-1])
+elif _ENTRY in GUARD_ENTRIES:
+    for _part in (*PARTS[:GUARD_PARTS], PARTS[-1]):
+        RuntimeParts.run_part(_part)
 else:
+    if __name__ == "__main__":
+        # In the sandbox ssl is loaded at the start, before anything is restricted (the proxy's TLS). The host's
+        # launcher loads this file for the helpers both sides share: its functions import ssl where they need it (4 ms
+        # of every command that loads the launcher). The entry points above never use TLS: they go without (6 ms).
+        import ssl  # noqa: F401
     RuntimeParts.run_all()
 
 if __name__ == "__main__":

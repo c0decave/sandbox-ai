@@ -362,6 +362,22 @@ def expire(store, now=None):
     return events
 
 
+def first_reset_told(store):
+    """The earliest reset time of the windows of STORE that were told (80 % or reached): from then on expire() has a
+    window to tell as reset; None when none was told."""
+    times = []
+    for account in store["accounts"].values():
+        if not isinstance(account, dict):
+            continue
+        warned = account.get("warned") or {}
+        for window in account.get("windows") or []:
+            name = window_key(window)
+            if int((warned.get(name) or {}).get("level") or 0) and window.get("bucket") == "window" and \
+                    isinstance(window.get("resets_at"), (int, float)):
+                times.append(window["resets_at"])
+    return min(times) if times else None
+
+
 def event(kind, key, record, window, now):
     """One event of merge()."""
     provider, alias = record.get("provider"), record.get("alias")
@@ -536,11 +552,29 @@ class LimitsWatch:
         self.path, self.report, self.store_path, self.warn, self.clock = Path(path), report, store_path, warn, clock
         self.offset, self.pending = 0, b""
         self.stop_event, self.thread = threading.Event(), None
+        self.store_seen = (None, None)  # (the store's stamp when it was read last, the next reset it holds then)
 
     def reset_notes(self):
-        """The windows that were told and whose time has come: told as reset (also when no answer comes after it)."""
+        """The windows that were told and whose time has come: told as reset (also when no answer comes after it).
+        The store is read again only when it changed or the next reset it holds has come, and written only when a
+        window did reset (it was read and written back at every look: 12 rewrites a minute for each run)."""
+        path = Path(self.store_path) if self.store_path else state_path()
+        now = self.clock()
+        try:
+            info = os.stat(path)
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        except OSError:
+            stamp = None
+        seen, due = self.store_seen
+        if stamp is not None and stamp == seen and (due is None or now < due):
+            return 0
+        due = first_reset_told(load(path))
+        self.store_seen = (stamp, due)
+        if due is None or now < due:
+            return 0
         with updating(self.store_path) as store:
-            events = expire(store, self.clock())
+            events = expire(store, now)
+        self.store_seen = (None, None)  # (written: read again at the next look)
         if events:
             self.report(events)
         return len(events)

@@ -629,9 +629,12 @@ class BoardOptionsMixin:
             self.set_prop(node_id, "limits", values or None)
         fields.committed.connect(commit)
         self.inspector.addRow(tr("Limits for this board"), fields)
+        # (review 0.2.92 app2 r1: a server reached at its endpoint runs no container here - --mcp-limits made its start
+        # an instance of its own with limits nothing holds; "Save as the server's defaults…" led to a refused mcp set)
+        endpoint = isinstance(definition, dict) and bool(definition.get("endpoint"))
         if isinstance(definition, dict) and any(isinstance(m, dict) and m.get("target") == "/work"
                                                 for m in definition.get("mounts") or []) and not \
-                node.props.get("project"):
+                node.props.get("project") and not endpoint:
             # The server's /work for this board's starts: its own (the exchange folder), the exchange folder, an empty
             # one, the project or a folder of yours (--mcp-mount NAME:/work=...; user 2026-12-13)
             folder = MF.WorkFolderRow(node.props.get("folder") or "", folders=False)
@@ -641,13 +644,16 @@ class BoardOptionsMixin:
                                               "yours: --mcp-mount among the Other options.")))
             folder.committed.connect(lambda: self.set_prop(node_id, "folder", folder.value() or None))
             self.inspector.addRow(tr("Folder /work for this board"), folder)
-        if not B.launcher_knows(self.sai, "--mcp-limits"):
+        if endpoint:
+            widgets.set_enabled(fields, False, tr("Reached at its endpoint: no container of it runs here, so limits, "
+                                                  "folders, variables and a VPN do not apply."))
+        elif not B.launcher_knows(self.sai, "--mcp-limits"):
             why = tr("This sandbox-ai has no --mcp-limits: the server runs with its own limits.")
             widgets.set_enabled(fields, False, why)  # (a click offers the update: too_old_texts)
             self.inspector.addRow("", plain_label(why, role="notice-warn"))
         variables = None
         if isinstance(definition, dict) and ("image" in definition or "rootfs" in definition) and not \
-                node.props.get("project"):
+                node.props.get("project") and not endpoint:
             rows = MF.board_rows(MF.variable_rows(self.mcp_entry(name, definition), definition),
                                  node.props.get("variables"))
             variables = MF.VariablesFields(rows, mcp, self.secret_names(), board=True)
@@ -663,7 +669,7 @@ class BoardOptionsMixin:
                 why = tr("This sandbox-ai has no --mcp-env: the server runs with its own variables.")
                 widgets.set_enabled(variables, False, why)
                 self.inspector.addRow("", plain_label(why, role="notice-warn"))
-        if node.props.get("project") or not name:
+        if node.props.get("project") or not name or endpoint:
             return
         self.inspector.addRow("", explanation(tr("These values hold for this board's starts only. \"Use the server's "
                                                  "limits\" discards this board's limits; \"Save as the server's "

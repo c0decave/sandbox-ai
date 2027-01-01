@@ -40,7 +40,7 @@ def register(env, run, name, workspace, **extra):
                                                      "pid": os.getpid(), "kind": "agent", **extra}))
 
 
-def live(env, run, sample, warnings=(), spark=None):
+def live(env, run, sample, warnings=(), spark=None, unmeasured=None):
     path = env / "state" / "sandbox-ai" / "monitor" / "live" / f"{run}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     # Whole or not at all, as the monitor writes it (monitor.write_json: a temporary file, then os.replace): written in
@@ -49,7 +49,8 @@ def live(env, run, sample, warnings=(), spark=None):
     temporary = path.with_name(f".{path.name}.tmp")  # (hidden, as the monitor's own: never listed as a run)
     temporary.write_text(json.dumps({"run": run, "updated": time.time() + 3600, "interval": 10, "source": "cgroup",
                                      "sample": sample, "warnings": list(warnings),
-                                     "spark": spark or [[i, 0.1 * i, GIB * i, 0, 0] for i in range(1, 10)]}))
+                                     "spark": spark or [[i, 0.1 * i, GIB * i, 0, 0] for i in range(1, 10)],
+                                     **({"unmeasured": unmeasured} if unmeasured else {})}))
     os.replace(temporary, path)
 
 
@@ -432,3 +433,36 @@ def test_limits_of_the_run_chosen_open_the_sessions_dialog(page, wait):
     page.go_limits = None
     page.update_buttons()
     assert not page.limits_button.isEnabled()
+
+
+def test_disk_io_and_network_not_measured_are_said_never_0_bytes(qapp, env, wait):
+    """The user 2026-12-31: disk IO and network shown as 0 bytes. A run whose collector measures neither (no io
+    controller, Podman's stats without network figures): "not measured", why on hover and in its charts; its
+    project's row "-", never 0 B/s."""
+    register(env, "claude-web1", "web", "/p/web")
+    why = {"io": "not measured: no io controller for the run's cgroup (systemd: Delegate=io for user@.service) and "
+                 "its processes' /proc/PID/io cannot be read",
+           "net": "not measured: podman stats gives no network figures for this run's containers"}
+    live(env, "claude-web1", {"cpu": 0.5, "mem": GIB, "pids": 4}, unmeasured=why,
+         spark=[[i, 0.1, GIB, None, None] for i in range(1, 10)])
+    page = MonitorPage(backend.SandboxAI())
+    try:
+        page.show()
+        assert wait(lambda: page.data is not None, timeout=60), page.status.text()
+        group = page.tree.topLevelItem(0)
+        web = group.child(0)
+        assert web.text(4) == "not measured" and web.text(5) == "not measured"
+        assert "Delegate=io" in web.toolTip(4) and "podman stats" in web.toolTip(5)
+        assert group.text(4) == "-" and group.text(5) == "-"
+        page.tree.setCurrentItem(web)
+        page.selection_changed()
+        assert "Delegate=io" in page.io_chart.empty and "podman stats" in page.net_chart.empty
+        i18n.set_language("de")
+        try:
+            assert monitor_page.unmeasured_text({"unmeasured": why}, "net").startswith("Nicht gemessen")
+        finally:
+            i18n.set_language("en")
+    finally:
+        page.close()
+        page.deleteLater()
+        QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)

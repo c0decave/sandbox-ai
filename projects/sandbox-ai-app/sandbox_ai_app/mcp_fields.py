@@ -984,8 +984,12 @@ class ServerPropertiesDialog(QDialog):
         self.limits = LimitsFields(limit_checks(self.mcp), builtin, current, default_text=tr("default"))
         self.limits.changed.connect(self.update_state)
         form.addRow(tr("Limits"), self.limits)
+        # Reached at its endpoint (a remote server of a URL, Burp's host mode, x64dbg in your VM): no container of it
+        # runs here - `mcp set` refuses its limits, folders, variables and VPN, so none of them is offered (review
+        # 0.2.92 app2 r1: OK sent --memory=2g and got the refusal)
+        self.endpoint = bool(definition.get("endpoint") or info.get("endpoint") is True)
         below = info.get("below_recommended") if isinstance(info.get("below_recommended"), dict) else {}
-        if below and own:
+        if below and own and not self.endpoint:
             form.addRow(plain_label(tr("Below the limits its catalog recommends: {limits}.", limits=printable(", ".join(
                 f"{key} {value}" for key, value in below.items()))), role="notice-warn"))
             recommended = QPushButton(tr("Use the recommended limits"))
@@ -1081,7 +1085,7 @@ class ServerPropertiesDialog(QDialog):
         if entry is None and kind != "command":
             form.addRow(explanation(tr("Reload catalogs offers the folders its catalog entry takes besides these.")))
         rows = variable_rows(entry, definition)
-        if values and values.get("variables"):  # the board's own: a value or a secret in place of the server's
+        if values and values.get("variables") and not self.endpoint:  # the board's own: a value or a secret in place
             given = {row["name"]: row for row in board_rows(rows, values["variables"]) if row["source"] != "own"}
             rows = [given.get(row["name"], row) for row in rows] + [row for name, row in given.items()
                                                                      if name not in {r["name"] for r in rows}]
@@ -1118,7 +1122,13 @@ class ServerPropertiesDialog(QDialog):
                 widget.setEnabled(False)
             self.show_error(tr("{name} is not a server of yours (built in, a team's task board or a project's): it is not "
                                "changed here.", name=printable(name)))
-        if values and values.get("limits"):
+        if self.endpoint and own:
+            why = tr("Reached at its endpoint: no container of it runs here, so limits, folders, variables and a VPN "
+                     "do not apply.")
+            for widget in (self.limits, self.vpn, self.env, *[w for pair in self.mounts.values() for w in pair],
+                           *([self.work] if getattr(self, "work", None) is not None else [])):
+                set_enabled(widget, False, why)
+        if values and values.get("limits") and not self.endpoint:
             self.limits.set_values({**self.limits.values(), **values["limits"]})
         self.update_state()
 
@@ -1141,7 +1151,8 @@ class ServerPropertiesDialog(QDialog):
     def problems(self):
         found = list(self.limits.problems().values())
         found += [reason.text() for reason in self.mount_reasons.values() if reason.text()]
-        found += list(self.env.problems().values()) if self.info.get("kind", "image") != "command" else []
+        found += list(self.env.problems().values()) if self.info.get("kind", "image") != "command" and not \
+            getattr(self, "endpoint", False) else []
         return found
 
     def update_state(self):

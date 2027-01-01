@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sandbox-ai secrets: API keys and tokens for sandboxes, kept in your system keyring.
 
-  sandbox-ai secrets list                  names (never values) and where they are kept
+  sandbox-ai secrets list [--json]         names (never values) and where they are kept
   sandbox-ai secrets set NAME [--plain]    read the value from stdin (or --from-env VARIABLE)
   sandbox-ai secrets delete NAME
   sandbox-ai secrets rename OLD NEW        another name for a secret, in everything that names it (never its value)
@@ -2724,7 +2724,7 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
     renaming.add_argument("new", metavar="NEW")
     listing.add_argument("--run", metavar="RUN",
                          help="the API keys the running sandbox RUN was given during the run (secrets give)")
-    listing.add_argument("--json", action="store_true", help="with --run: as JSON, for scripts")
+    listing.add_argument("--json", action="store_true", help="as JSON, for scripts")
     given = commands.add_parser("give", help="give a running sandbox the secret NAME as an API key or a variable, now",
                                 description="Give the running sandbox RUN the secret NAME as an API key for HTTPS "
                                             "requests to HOST: its connection proxy puts the key in on the wire where "
@@ -2763,7 +2763,9 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
             names = sorted(set(backend.names()) | (set(FileStore().names()) if backend.name != "file" else set()))
             in_backend = set(backend.names())
             rows = [[name, backend.name if name in in_backend else "file"] for name in names]
-            if rows:  # values are never shown, only where each is kept
+            if args.json:  # (review 0.2.92 security r1, S3: --json printed the table)
+                out(json.dumps([{"name": name, "store": kept} for name, kept in rows]))
+            elif rows:  # values are never shown, only where each is kept
                 widths = [max(len(r[i]) for r in rows + [["NAME", "STORE"]]) for i in range(2)]
                 for row in [["NAME", "STORE"]] + rows:
                     out(f"{row[0].ljust(widths[0])}  {row[1]}")

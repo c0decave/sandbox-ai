@@ -117,6 +117,39 @@ def forget_key(name):
     return bool(found)
 
 
+def key_host(definition):
+    """(host, port) a remote server's API key goes to (its URL's), or None when DEFINITION is no remote server."""
+    if not is_remote(definition) or not isinstance(definition["remote"].get("url"), str):
+        return None
+    try:
+        host, port, _path = http_module().checked_remote_url(definition["remote"]["url"])
+    except ValueError:
+        return None
+    return str(host).lower().rstrip("."), port
+
+
+def key_left_behind(name, old, new):
+    """What becomes of server NAME's kept API key when its definition OLD is written as NEW: None when nothing (no key
+    kept, or NEW sends it to the host OLD sent it to), else it is deleted - the key is kept for the server's name
+    alone, never for a host, and NEW's relay would send it to another (review 0.2.92 mcp r3: `mcp add NAME --url`
+    again, `mcp import --replace`) - and that is said. ValueError when it cannot be deleted (nothing is written)."""
+    before = key_host(old)
+    if before is None or key_host(new) == before:
+        return None
+    try:
+        if key_value(name) is None:
+            return None
+        forget_key(name)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"MCP server {name}: the API key kept for {before[0]} could not be deleted ({exc}); it is "
+                         f"never sent to another host: sandbox-ai mcp logout {name} first") from None
+    after = key_host(new)
+    if after is None:
+        return f"sandbox-ai mcp: {name}: its API key for {before[0]} is deleted (it is no remote server now)"
+    return (f"sandbox-ai mcp: {name}: its API key for {before[0]} is deleted (never sent to another host): keep its "
+            f"key for {after[0]} - sandbox-ai mcp login {name}")
+
+
 def checked_header(value, where):
     if not (isinstance(value, str) and http_module().HEADER_NAME.fullmatch(value)
             and value.lower() not in http_module().OWN_HEADERS):

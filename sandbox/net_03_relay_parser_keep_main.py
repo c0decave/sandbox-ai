@@ -1191,12 +1191,13 @@ def started_hosts_refusal(record, hosts):
 # (option, its value) - a wildcard *.D is --allow-host *.D, --allow-shared-wildcard *.D or --allow-domain D.
 STARTED_OPTIONS = {"wildcard": lambda value: [("--allow-host", value), ("--allow-shared-wildcard", value),
                                               ("--allow-domain", value[2:])],
-                   "tcp": lambda value: [("--allow-tcp", value)]}
+                   "tcp": lambda value: [("--allow-tcp", value)],
+                   "host-port": lambda value: [("--allow-host-port", value)]}
 
 
 def started_refusal(message, record, kind, values):
-    """The refusal MESSAGE of `net revoke` for VALUES (of KIND: "wildcard", "tcp") the run RECORD got at its start:
-    with the restart without them - `resume START --restart --drop-option OPTION=VALUE ...`, asked once on a
+    """The refusal MESSAGE of `net revoke` for VALUES (of KIND: "wildcard", "tcp", "host-port") the run RECORD got at its
+    start: with the restart without them - `resume START --restart --drop-option OPTION=VALUE ...`, asked once on a
     terminal, code "restart" for the app and the web - where its own options gave each one (run.json "reach" says
     "option", "start_options" holds it); else MESSAGE alone. Dead-end round R25: a host name had that way (R15), a
     wildcard and a TCP target only "it stays until the run ends"."""
@@ -1548,6 +1549,29 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                                       "at its resume) and stays open until the run ends" + (
                                           "; its next resume does not release it again" if forgotten else ""),
                                       record, "tcp", started)
+        if args.command == "revoke" and ports:
+            # A host port the run did not get during it - forwarded by its start (pasta's -T, its --allow-host-port) -
+            # is no relay of the supervisor's: the revoke changed nothing there and said nothing while the port stayed
+            # reachable (review r2 F3). Refused as a TCP target of the start is, with the restart without it.
+            try:
+                state = ask(record["directory"], {"op": "show"}) or {}
+                relayed = {int(p) for p in state["host_ports"]} if isinstance(state.get("host_ports"), list) else None
+            except (ValueError, OSError, TypeError):
+                relayed = None
+            missing = [port for port in ports if relayed is not None and port not in relayed]
+            reach = record.get("reach") if isinstance(record.get("reach"), list) else []
+            forwarded = {str(entry.get("what")) for entry in reach
+                         if isinstance(entry, dict) and entry.get("kind") == "host-port"}
+            started = [str(port) for port in missing if str(port) in forwarded]
+            if started:
+                forgotten = keep_module().note_released(record, [
+                    {"kind": "host-port", "value": value} for value in started], drop=True)
+                raise started_refusal(f"host port {', '.join(started)} was forwarded by its start (its options, or "
+                                      "released again at its resume) and stays reachable until the run ends" + (
+                                          "; its next resume does not release it again" if forgotten else ""),
+                                      record, "host-port", started)
+            if missing:
+                raise ValueError(f"host port {', '.join(map(str, missing))} was not relayed during this run")
         if args.command == "revoke" and hosts:
             # The addresses these names had when they were allowed, minus those another name allowed during
             # the run still needs (a CDN serves many names from one address).
@@ -1715,7 +1739,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 out(f"{name}: API key {key_name} taken back")
         if not brief:
             show(result, out, names=remembered(record), run=record.get("run"), logins=git_logins(record),
-                 wildcards=run_wildcards(record), api_keys=added_api_keys(record), title=name)
+                 wildcards=run_wildcards(record), api_keys=added_api_keys(record), title=name,
+                 # (the start's own table is net show's; "started by an older sandbox-ai" only for a run without one)
+                 started=() if isinstance(record.get("reach"), list) else None)
         for note in notes:
             out(f"note: {launcher().printable(note)}")
         if args.command == "allow" and (args.dns or args.nameserver):

@@ -45,6 +45,7 @@ TEXTS = {
     'Start the browser of {start}': 'Uruchom przeglądarkę {start}',
     'you only': 'tylko ty',
     'Reached at its endpoint: no container of it runs here, so it has no network of its own; the relay reaches exactly that address and port.': 'Osiągany na swoim punkcie końcowym: nie działa tu żaden jego kontener, więc nie ma własnej sieci; przekaźnik osiąga dokładnie ten adres i port.',
+    'Reached at its endpoint: no container of it runs here, so limits, folders, variables and a VPN do not apply.': 'Osiągany na swoim punkcie końcowym: nie działa tu żaden jego kontener, więc limity, foldery, zmienne i VPN nie mają zastosowania.',
     'Release {targets}, the addresses you gave it': 'Zezwól na {targets}, adresy, które mu podano',
     'every write (the default)': 'każdy zapis (domyślnie)',
     "the agent probed the privacy rules": "agent odpytywał reguły prywatności",
@@ -2825,4 +2826,5 @@ TEXTS = {
     '{provider}: credits used up': '{provider}: kredyty wyczerpane',
     'group ID': 'identyfikator grupy',
     'It goes there with its state and continues there, checked there first; then it is stopped on {host} (its HOME stays there until it is deleted).': 'Trafia tam ze swoim stanem i tam działa dalej, najpierw tam sprawdzona; potem jest zatrzymywana na {host} (jej HOME zostaje tam do usunięcia).',
+    "Not measured: this host gives the run's cgroup no io controller (systemd: Delegate=io for user@.service) and its processes cannot be read.": 'Nie zmierzono: ten host nie daje cgroup przebiegu kontrolera io (systemd: Delegate=io dla user@.service), a jego procesów nie da się odczytać.',
 }

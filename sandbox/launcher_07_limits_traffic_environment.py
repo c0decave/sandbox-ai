@@ -206,9 +206,12 @@ def daily_compaction(a):
     if getattr(a, "dry_run", False) or getattr(a, "probe", False) or not getattr(a, "log_dir", None):
         return False
     try:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_statedirs_for_launcher", HERE / "statedirs.py")
-        statedirs = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(statedirs)
+        if RUN_MODULES is not None:  # (the run's starts.py has loaded it: not a second copy, 0.3 MiB and 2 ms)
+            statedirs = load_starts_module().module("statedirs")
+        else:
+            spec = importlib.util.spec_from_file_location("sandbox_ai_statedirs_for_launcher", HERE / "statedirs.py")
+            statedirs = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(statedirs)
         return statedirs.auto()
     except Exception as exc:  # noqa: BLE001 - a convenience: the start goes on
         LOG.warning("launcher", "the daily compaction of the logs was not started", exc)
@@ -679,6 +682,11 @@ def load_starts_module():
         # This launcher for it and its modules (sessions, net, mcp, team): they loaded agent_sandbox.py (and the
         # runtime) a second time for the names of a start, about 20 ms of each.
         module._modules.setdefault("agent_sandbox", RunningLauncher())
+        if RUN_MODULES is not None:  # (the run's sessions.py, not one of its own with its liveness.py: 0.9 MiB)
+            module._sources["sessions"] = load_sessions_module
+            # (and the run's endcause.py, fixes.py and browser.py: a new start's name read every kept start's entry
+            # with copies of its own - performance round 0.2.92 start p2)
+            module._sources.update(endcause=load_endcause_module, fixes=lambda: FIXES, browser=load_browser_module)
         return module
     return once_per_run("starts", load)
 
@@ -1624,7 +1632,51 @@ def agent_environment(a):
                     "XDG_RUNTIME_DIR": str(PurePosixPath(WAYLAND_TARGET).parent),
                     "MOZ_ENABLE_WAYLAND": "1", "QT_QPA_PLATFORM": "wayland;xcb",
                     "ELECTRON_OZONE_PLATFORM_HINT": "auto"})
+    env.update(cpu_environment(a, env))
     return env
+
+
+_cpu_count_module = None
+
+
+def load_cpu_count_module():
+    """cpu_count.py: the CPU limit as a CPU count for the agent's tools (environment, the shells' file)."""
+    global _cpu_count_module
+    if _cpu_count_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_cpu_count", HERE / "cpu_count.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _cpu_count_module = module
+    return _cpu_count_module
+
+
+def cpu_limit(a):
+    """The CPU limit this start enforces ("1.5"), or None (--cpus none, or not enforced here: then the tools see
+    what they see)."""
+    try:
+        return enforced_limits(a)[0].get("cpus")
+    except ValueError:
+        return None
+
+
+def cpu_environment(a, env):
+    """The variables that tell the agent's tools the CPU limit as a count (cpu_count.environment: OMP_NUM_THREADS,
+    MAKEFLAGS -jN, GOMAXPROCS ..., JAVA_TOOL_OPTIONS appended), beside ENV (the start's environment so far: a name
+    it has - your --env, --secret-env - stays yours). {} without a limit, for a probe and an MCP server's start."""
+    if a.probe or getattr(a, "mcp_socket_dir", None):
+        return {}
+    return load_cpu_count_module().environment(cpu_limit(a), env)
+
+
+def prepare_cpu_count(a, session):
+    """The session directory's files for the CPU count (cpu_count.write_start): the names of yours (--env,
+    --secret-env) a later `limits --cpus` leaves alone, and the shells' file for the start's limit. Best effort:
+    the start's environment holds the count either way."""
+    if a.probe or getattr(a, "mcp_socket_dir", None):
+        return
+    names = {*a.env, *(value.partition("=")[0] for value in a.secret_env)}
+    with contextlib.suppress(OSError):
+        load_cpu_count_module().write_start(session, cpu_limit(a), dict.fromkeys(names, ""))
 
 
 def opencode2_content(a):

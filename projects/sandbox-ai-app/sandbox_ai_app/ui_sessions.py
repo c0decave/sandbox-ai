@@ -11,7 +11,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import Qt, QTimer, Signal
 
 from . import agents_live_view, applog, ask_choice as AC, backend, bridges as BR, button_icons, canary_pause, widgets
-from . import load_marks as LM, restart_question, said_fix, why_view
+from . import load_marks as LM, restart_question, row_work, said_fix, why_view
 from .start_tree import ID_ROLE, KEY_ROLE, KIND_ROLE, orphans, ORPHANS, owners, related, row_id, SearchEdit, StartTree
 from .session_components import SessionComponents
 from .widgets import ago, find_row, fit_columns, flow, key_text, local_time, plain_label, safe_tooltip
@@ -179,9 +179,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         # (one line too, as the line above the list: beside the row's buttons it was a column of five lines; its text
         # is copied with its right click or Ctrl+C after a click)
         self.detail = widgets.ElidedLabel(about=STATUS_ABOUT, role="secondary")
-        self.stop_button = QPushButton(tr("Stop…"))
-        self.stop_button.setAccessibleName(tr("Stop"))
-        self.stop_button.setProperty("role", "danger")
+        # Stop as an icon in the session's row, beside Restart (the user 2026-12-31: "where is the icon to stop a
+        # session?" - it was a text button at the far right of the row below the list).
+        self.stop_button = button_icons.IconButton("stop", tr("Stop…"), tr("Stop"), role="danger")
         self.stop_button.clicked.connect(lambda _=False: self.stop())
         # Every start that runs, is paused or orphaned (sandbox-ai stop --all), here and on the host chosen above.
         self.stop_all_button = button_icons.IconButton("stop-all", tr("Stop all…"), tr("Stop all"), role="danger")
@@ -260,8 +260,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         top.insertWidget(top.indexOf(refresh), self.manage_buttons["usage"])
         top.insertWidget(top.indexOf(refresh), self.manage_buttons["optimize"])
         below.addWidget(self.cut_button)
-        below.addWidget(self.stop_wait)
-        below.addWidget(self.stop_button)
+        below.addWidget(self.stop_wait)  # (how long Stop waits; Stop itself is in the session's row)
         layout.addLayout(below)
         # The LLM server the selected start works with (--llm NAME): what it has loaded and uses now (llm status on
         # the start's host), read in the background while it is shown.
@@ -392,7 +391,7 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
                                            "network, questions and kill switch in panes you arrange"))
         self.operator_button.clicked.connect(lambda _=False: self.open_operator())
         self.session_row.layout().addWidget(flow(self.session_label, *self.session_buttons.values(),
-                                                 self.resume_with_button, self.restart_button,
+                                                 self.resume_with_button, self.restart_button, self.stop_button,
                                                  *self.transfer_buttons.values(),
                                                  self.board_button, self.operator_button))
         # What a running sandbox may reach (sandbox-ai net), its devices and limits (until it ends).
@@ -509,7 +508,8 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         self.bridges_box = BridgesBox(sai, self.bridge_sessions, self.bridge_selected,
                                       remote_of=self.bridge_remote_sessions,
                                       hosts_of=lambda: list(getattr(self, "remote_names", None) or []),
-                                      loaded_of=lambda: bool(getattr(self, "loaded", True)))
+                                      loaded_of=lambda: bool(getattr(self, "loaded", True)),
+                                      seen_of=lambda host: getattr(self, "remote_seen", {}).get(host))
         self.bridges_box.changed.connect(lambda: self.show_instances())
         supported = getattr(sai, "bridge_supported", None)
         layout.addWidget(self.bridges_box)  # (before it is shown: a widget shown without a parent is a window of its own)
@@ -1120,6 +1120,9 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
         load = LM.load_of(i.record) if i.state in ("running", "paused") else []
         if load:
             state = tr("{state}, at limit: {what}", state=state or "?", what=LM.state_words(load))
+        doing = row_work.doing(self, i)  # (a command acts on it now: said first - "stopping… (running)")
+        if doing:
+            state = tr("{doing} ({state})", doing=doing, state=state) if state else doing
         cells = [tr(KIND_TITLES.get(i.kind, i.kind)), printable(i.name), printable(i.project), printable(i.agent),
                  printable(i.backend), local_time(i.started), state,
                  "" if i.proxy is None else tr("on") if i.proxy else tr("off"),
@@ -1138,6 +1141,8 @@ class SandboxesPage(SessionActionsMixin, SessionToolsMixin, SessionLiveMixin, Se
             color = LM.level(load)
         if cut:
             color = "bad" if cut == "all" else "warn" if color != "bad" else color
+        if doing and color != "bad":
+            color = "warn"
         if stale is not None or i.state in ENDED_STATES and i.key.startswith("ended:"):
             color = "muted"
         tip = [tr("Current project")] if self.mine(i) else []

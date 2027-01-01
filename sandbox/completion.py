@@ -860,6 +860,8 @@ FREE_TEXT = {
     "--seen": "the fingerprint of a host key as you saw it on the host (hosts trust-key)",
     # session import: the manifest digest a check of the archive reported (--check --json: manifest_sha256)
     "--checked": "the manifest_sha256 a check of the same archive reported (session import)",
+    # kits restart-agent: the digest its refusal's JSON named for the changed files shown (security review 092 r3)
+    "--accepted-changes": "the digest a refusal of kits restart-agent named for the changed files it showed",
     # an item of what a running start got (sandbox-ai keep NAME lists their ids; its supervisor is not asked on a Tab)
     "--only": "an item's id from sandbox-ai keep NAME (install: an item of sandbox-ai install --list)",
     # install: items by id or name, as sandbox-ai install --list names them (the catalogs are read over the network,
@@ -1190,6 +1192,13 @@ def complete(words):
         return sorted(c for c in {*command_names(), *OTHER_COMMANDS} if c.startswith(current) and not c.startswith("_")
                       and c not in INTERNAL_COMMANDS)
     command = done[0]
+    if command == "help":  # help COMMAND [SUBCOMMAND]: the commands, then the subcommands of the one named
+        if current.startswith("-") or len(done) > 2:
+            return []
+        if len(done) == 1:
+            return complete([current])
+        found = snapshot_of(done[1]) if done[1] in command_names() else None
+        return sorted(name for name in (subparsers(found) if found is not None else {}) if name.startswith(current))
     if command == "build":  # a script of its own (build_image.sh), no argparse parser: its options and targets
         if current.startswith("-"):
             return sorted(o for o in BUILD_OPTIONS if o.startswith(current))
@@ -1280,14 +1289,34 @@ def complete(words):
 
 BASH = r'''# sandbox-ai completion for bash (sandbox-ai completion bash)
 _sandbox_ai() {
-    local current="${COMP_WORDS[COMP_CWORD]}" line
-    local -a words=("${COMP_WORDS[@]:1:COMP_CWORD-1}" "$current")
+    local current="${COMP_WORDS[COMP_CWORD]}" line word rest="${COMP_LINE:0:COMP_POINT}" spaced prefix i
+    local -a words=()
+    # bash splits a word at = and : (COMP_WORDBREAKS): the pieces the line has without a space between them are one
+    # word again (--color=al, nas:web), and what stands before the piece being completed is left out of each answer
+    for ((i = 1; i <= COMP_CWORD; i++)); do
+        word="${COMP_WORDS[i]}"
+        spaced=1
+        if [[ -n "$rest" ]]; then
+            [[ $i -eq 1 ]] && rest="${rest#*"${COMP_WORDS[0]}"}"
+            spaced=0
+            while [[ "$rest" == [[:space:]]* ]]; do rest="${rest:1}"; spaced=1; done
+            rest="${rest:${#word}}"
+        fi
+        if [[ $spaced -eq 0 && ${#words[@]} -gt 0 ]]; then
+            words[${#words[@]}-1]+="$word"
+        else
+            words+=("$word")
+        fi
+    done
+    word="${words[${#words[@]}-1]}"
+    current="${word##*[=:]}"  # (what readline replaces: after the word's last = or :)
+    prefix="${word%"$current"}"
     COMPREPLY=()
     while IFS= read -r line; do
         case "$line" in
             __files__) COMPREPLY+=($(compgen -f -- "$current")); compopt -o filenames 2>/dev/null ;;
             __dirs__) COMPREPLY+=($(compgen -d -- "$current")); compopt -o filenames 2>/dev/null ;;
-            *) COMPREPLY+=("$line") ;;
+            *) COMPREPLY+=("${line#"$prefix"}") ;;
         esac
     done < <(SANDBOX_AI_NO_DEPRECATION=1 command sandbox-ai __complete -- "${words[@]}" 2>/dev/null)
 }

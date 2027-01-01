@@ -139,7 +139,9 @@ def test_a_tab_whose_command_ended_shows_what_its_child_still_writes(terminal, v
         assert view.bridge.status == 0 and screen(view, wait, "LAST"), "the child's last lines were cut off"
     finally:
         view.close_terminal()
-    talker = open_view(terminal, vendored, wait, ["sh", "-c", "set -m; (while :; do echo x; sleep 0.1; done) & exit 0"])
+    # (it writes for as long as its terminal is there: `while :` wrote on into a closed one, a process waking ten
+    # times a second left behind by every run of this test)
+    talker = open_view(terminal, vendored, wait, ["sh", "-c", "set -m; (while echo x; do sleep 0.1; done) & exit 0"])
     try:
         begun = time.monotonic()
         assert wait(lambda: not talker.bridge.running, 8), "a child that writes on and on kept the ended tab open"

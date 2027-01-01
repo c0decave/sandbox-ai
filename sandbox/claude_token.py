@@ -34,6 +34,7 @@ a folder of its own: `login claude` and its --logout leave it), never printed, l
 is named by its fingerprint, the first 8 hex characters of its SHA-256. It lasts about a year from its making
 (Claude's own figure) and is for inference only: no Remote Control, no claude.ai connectors. Standard library only.
 """
+import calendar
 import contextlib
 import hashlib
 import json
@@ -128,7 +129,8 @@ def describe(entry):
         return None
     ends = None
     with contextlib.suppress(ValueError, TypeError):
-        made = time.mktime(time.strptime(entry["stored"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+        # (timegm: the stamp is UTC - mktime less time.timezone was an hour early in summer time; review 0.2.92 S4)
+        made = calendar.timegm(time.strptime(entry["stored"], "%Y-%m-%dT%H:%M:%SZ"))
         ends = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(made + YEAR))
     return {"agent": "claude", "kind": "setup-token",
             "account": {"email": None, "organization": None, "plan": None, "account_id": None, "providers": []},

@@ -380,11 +380,13 @@ def show_status(name, as_json=False, out=print):
         fields.append(("ended", found["ended"]))
     words = {"memory": "memory", "swap": "swap", "cpu": "CPU"}
     for item in found.get("load") or []:  # (80 % or more of a limit for most of the last 10 minutes; 95 %: red)
-        argv = item.get("argv") if isinstance(item.get("argv"), list) and len(item["argv"]) == 4 else None
+        argv = item.get("argv") if isinstance(item.get("argv"), list) and (len(item["argv"]) == 4 or len(
+            item["argv"]) == 5 and item["argv"][4] == "--keep") else None  # (--keep: a kept start's, 0.2.92)
         fields.append(("at limit", t.style(f"{words.get(item.get('resource'), '?')} {item.get('percent') or 0:.0f} %",
                                            "bad" if item.get("level") == "critical" else "warn")
                        + (f"; raise it: sandbox-ai limits {printable(found['name'])} {printable(argv[2])} "
-                          f"{printable(argv[3])}" if argv else "; run fewer things at once in it")))
+                          f"{printable(argv[3])}" + (" --keep" if len(argv) == 5 else "") if argv else
+                          "; run fewer things at once in it")))
     t.fields(fields, out=out)
     for key in ("terminal_log", "terminal_step"):
         if found.get(key):
@@ -799,7 +801,7 @@ def log_tail(directory, lines=8, limit=2000):
             text = log.read().decode(errors="replace")
     except OSError:
         return ""
-    kept = [launcher().printable(line.rstrip()) for line in text.splitlines() if line.strip()][-lines:]
+    kept = [printable(line.rstrip()) for line in text.splitlines() if line.strip()][-lines:]
     return "\n".join(kept)[-limit:]
 
 
@@ -1206,6 +1208,36 @@ def changed_options(data, given=(), dropped=()):
         except SystemExit:
             raise ValueError("these options do not go together; see sandbox-ai claude --help") from None
     return options, changes
+
+
+def kept_home_files(name, data, given):
+    """Lines for the files GIVEN (this resume's options: --auth-file, --copy, --import-codex-auth) would put into the
+    kept HOME of the session NAME where it has them already: the HOME's stays (the launcher's prepare_home - the
+    agent's own, a login it refreshed), said once here, never silently (review 0.2.92 launcher r2, G2)."""
+    l = launcher()
+    shown = l.printable(display(name, data))
+    found = []
+    for action, option, value, _ in option_groups(l.canonical_options(list(given)), l.option_actions()):
+        dest = getattr(action, "dest", None)
+        if not isinstance(value, str):
+            continue
+        if dest == "auth_file":
+            found.append((option, value, l.AUTH_TARGETS.get(data.get("agent")), True))
+        elif dest == "import_codex_auth":
+            found.append((option, value, l.AUTH_TARGETS["opencode"], True))
+        elif dest == "copy" and ":" in value:
+            found.append((option, value, value.rsplit(":", 1)[1], False))
+    home, lines = home_dir(name, data), []
+    for option, value, target, login in found:
+        relative = PurePosixPath(target) if target else None
+        if relative is None or relative.is_absolute() or ".." in relative.parts or not relative.parts:
+            continue
+        if os.path.lexists(home.joinpath(*relative.parts)):
+            fix = (f"its new login: sandbox-ai login give {shown}" if login
+                   else f"change it there: sandbox-ai shell {shown}")
+            lines.append(f"{l.printable(option)} {l.printable(value)}: its kept HOME has ~/{l.printable(relative)} "
+                         f"already, which stays ({fix})")
+    return lines
 
 
 def plan_of(name, data):
@@ -1789,6 +1821,8 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     for line in changes:
         print(f"agent-sandbox: {line}" + ("" if line.startswith("kept:") else ", kept for its later starts"),
               file=sys.stderr)
+    for line in kept_home_files(name, data, options):
+        print(f"agent-sandbox: {line}", file=sys.stderr)
     a, document = effective(data, name) if last_config else effective(data)
     args = restart_args(data, (document or {}).get("agent_args", []), bool(a and a.binary))
     # What its last run released for the run (not saved at the stop): offered again for this run alone, never

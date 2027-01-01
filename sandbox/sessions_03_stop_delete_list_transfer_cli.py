@@ -475,20 +475,26 @@ def transfer_refused(name, data, done):
                      "state is being read - wait for it to end, or cancel it" + (f" (kill {pid})" if pid else ""))
 
 
-def delete(name, yes=False, artex_data=None, ask=None):
+def delete(name, yes=False, artex_data=None, ask=None, stopped_only=False):
     """Remove the stopped session NAME with its HOME (YES: confirmed). ARTEX's data of it (its findings: the
     session's ARTEX volume) goes only when the human says so: ARTEX_DATA "delete" or "keep" (--artex-data), else
-    asked on a terminal (ASK(text) -> answer, for tests), else kept - and said, with how to remove it later."""
+    asked on a terminal (ASK(text) -> answer, for tests), else kept - and said, with how to remove it later.
+    STOPPED_ONLY (gc's removals of what it listed as stopped): one that runs, is paused or orphaned now is left as it
+    is (ValueError) - never stopped first, as YES alone does with an orphaned one."""
     if artex_data not in (None, "keep", "delete"):
         raise ValueError(f"--artex-data is keep or delete: {artex_data!r}")
     with session_lock(name):
-        return delete_locked(name, yes, artex_data, ask)
+        return delete_locked(name, yes, artex_data, ask, stopped_only)
 
 
-def delete_locked(name, yes, artex_data=None, ask=None):
+def delete_locked(name, yes, artex_data=None, ask=None, stopped_only=False):
     data = load(name)
     shown = launcher().printable(display(name, data))
     state = podman_settled(name, data, status(name, data))
+    if stopped_only and state != "stopped":
+        # (listed "stopped" while Podman did not answer - its store locked by a start beside it -, orphaned now: its
+        # pod runs on - gc stopped it and deleted its HOME; review 092 sessions r1)
+        raise ValueError(f"{shown} is {state} now: left as it is (only a stopped one is removed here)")
     if state == "orphaned":
         if yes or launcher().FIXES.step_asked(f"{shown} runs on without its supervisor: stop it",
                                               ["sandbox-ai", "stop", shown]):
@@ -885,13 +891,19 @@ def listing():
     result = []
     if root().is_dir():
         for directory in sorted(root().iterdir()):
+            # Its record read once for prune's look and the row (it was read twice: 100 sessions, 200 reads a look).
             try:
-                if prune(directory.name):
+                data, failed = json.loads((directory / "session.json").read_text()), None
+            except (OSError, ValueError, RecursionError) as exc:
+                data, failed = None, exc
+            try:
+                if failed is None and prune(directory.name, data=data):
                     continue
             except ValueError:
                 pass  # not a session's id: shown as damaged below if it holds a session.json
             try:
-                data = json.loads((directory / "session.json").read_text())
+                if failed is not None:
+                    raise failed
                 started = data.get("started")
                 result.append({"name": display(directory.name, data), "agent": data["agent"],
                                "backend": data["backend"], "status": status(directory.name, data),
@@ -933,7 +945,7 @@ def list_sessions(out=print, trunc=True):
     headers, rows = ["NAME", "AGENT", "STATUS", "STARTED", "CREATED", "BACKEND", "WORKSPACE"], [
         [printable(e["name"]), printable(str(e["agent"])),
          t.style(e["status"], t.STATE_KIND.get(e["status"].split()[0] if e["status"] else "", "muted")),
-         t.ago(e["started"]), t.ago(e["created"]), printable(str(e["backend"])),
+         t.ago(e["started"]), t.ago(e["created"]), printable(str(e["backend"] or "-")),  # (an imported one: none yet)
          printable(t.home_short(str(e["workspace"])))] for e in found]
     if trunc and rows:
         headers, rows = t.fit_columns(headers, rows, [5, 4])
@@ -1608,7 +1620,17 @@ def session_new():
     return loaded
 
 
-def cli(argv):
+# The subcommands of `session` whose parsers this file makes alone: one of them asked for, the others are not made
+# (copy, move and those of session_state, session_inspect, session_parts and session_new - their modules, tarfile and
+# gzip loaded for them: `session status NAME --json`, which the app asks of a host, 51 -> 40 ms, 23 -> 18 MiB;
+# performance round 0.2.92 cli p2). A subcommand is chosen by its exact name: the others never change how it reads.
+PLAIN_COMMANDS = ("list", "attach", "pause", "resume", "stop", "delete", "status", "plan", "options")
+
+
+def cli_parser(argv=()):
+    """The parser of `sandbox-ai session`: every subcommand's, or - ARGV's first word one of PLAIN_COMMANDS - those
+    of this file alone (the same parse of ARGV)."""
+    plain = bool(argv) and argv[0] in PLAIN_COMMANDS
     p = argparse.ArgumentParser(prog="sandbox-ai session", formatter_class=help_style,
                                 description="Manage named sandbox sessions (the older form of sandbox-ai list, attach, "
                                             "pause, resume, stop and delete), copy, move or duplicate one with its "
@@ -1639,8 +1661,9 @@ def cli(argv):
             sub.add_argument("--fix-plan", action="store_true",
                              help="print as JSON what its resume lacks and what would fix each (as a start's "
                                   "--fix-plan); nothing is made or started")
-    for command, text in [("copy", "A session with its state to another host (sandbox-ai hosts), continued there"),
-                          ("move", "As copy, then stop the session here (its HOME stays until it is deleted)")]:
+    for command, text in [] if plain else [
+            ("copy", "A session with its state to another host (sandbox-ai hosts), continued there"),
+            ("move", "As copy, then stop the session here (its HOME stays until it is deleted)")]:
         sub = commands.add_parser(command, help=text, description=(
             "Take the session with its state - its configuration, HOME and the agent's session files (the agent "
             "continues its conversation there), its memory, checkpoints and network approvals (granted again only "
@@ -1706,11 +1729,16 @@ def cli(argv):
                        help="take an option out of its saved options (repeatable)")
     saved.add_argument("--dry-run", action="store_true", help="say what would change; save nothing")
     saved.add_argument("--json", action="store_true", help="as JSON (for scripts and the desktop app)")
-    session_inspect().add_parsers(commands)  # memory, files, export: read only (session_inspect.py)
-    session_parts().add_parser(commands)  # parts: what a running start's sandbox has now (session_parts.py)
-    session_state().add_parsers(commands)  # import, duplicate (session_state.py)
-    session_new().add_parsers(commands)  # new-from, preset: a new sandbox or a preset from a session's settings
-    a = p.parse_args(argv)
+    if not plain:
+        session_inspect().add_parsers(commands)  # memory, files, export: read only (session_inspect.py)
+        session_parts().add_parser(commands)  # parts: what a running start's sandbox has now (session_parts.py)
+        session_state().add_parsers(commands)  # import, duplicate (session_state.py)
+        session_new().add_parsers(commands)  # new-from, preset: a new sandbox or a preset from a session's settings
+    return p
+
+
+def cli(argv):
+    a = cli_parser(argv).parse_args(argv)
     here = sys.modules.get(__name__) or SimpleNamespace(**globals())  # (loaded by path in tests: not registered)
     damaged = damaged_gate(a)
     if damaged is not None:

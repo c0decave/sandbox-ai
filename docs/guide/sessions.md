@@ -567,7 +567,7 @@ the start is reborn, the HOME is compared with it and every change since the
 last start is named before the sandbox starts; in a terminal you confirm with
 Enter (or stop with `n`). `sandbox-ai resume NAME --review-home` shows the
 differences instead of starting (`--json` for the app: `changes` with `path`,
-`change`: added, removed, changed, mode or type, and `diff`). Changes you made
+`change`: added, removed, changed, mode or type, and `diff`). The manifest goes along with `session export`, `copy`/`move` with its state and `duplicate`: the first resume at the other end names what changed since the last start here. Changes you made
 yourself, or that the agent made at your request (a setting, a plugin), are
 expected; anything else is a reason to look before going on. Keys and tokens
 (`~/.ssh/id_*`, `.git-credentials`, `.netrc`, ...) are compared by hash only

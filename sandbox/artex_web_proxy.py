@@ -20,6 +20,8 @@ import threading
 import time
 
 HEAD_LIMIT = 64 << 10  # a request's head at most (its body is passed on as it comes)
+HEAD_DEADLINE = 10  # seconds a connection has for its TLS handshake and its request's head, however slowly they come
+MAX_CONNECTIONS = 64  # connections one console proxy serves at once (each a thread): one more is closed at once
 CONNECT_TIMEOUT = 10  # seconds for the console (or its forward) to take a connection
 FORWARD_WAIT = 15  # seconds an SSH forward may take to open its local port
 IDLE = 8 * 3600  # a console proxy nobody used for this long is closed
@@ -28,6 +30,9 @@ REFUSED = (b"HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain; charset=utf-
            b"Cache-Control: no-store\r\n\r\nLog in to sandbox-ai's web interface first, then open the console from its "
            b"page Sessions (ARTEX console...).\n")
 BAD = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
+OTHER_PAGE = (b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n"
+              b"Cache-Control: no-store\r\n\r\nA request of another page: only the console's own page and a link "
+              b"opened in the browser reach the console.\n")
 GONE = (b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
         b"ARTEX's console does not answer (the session is paused or ended, or its forward ended): open it again from "
         b"sandbox-ai's page Sessions.\n")
@@ -68,6 +73,27 @@ def parse_head(head):
     return line, headers
 
 
+def from_another_page(headers):
+    """Whether the request of HEADERS ([(name, value)]) comes from another page than the console's own: its Origin is
+    not https://HOST (the console's address as the browser named it), or the browser says it is another site's or
+    origin's (Sec-Fetch-Site) and no navigation. Cookies do not tell ports apart, so another console's page (another
+    sandbox's, beside this one) and every other page of this name carry the web interface's session; and the Origin
+    goes on as the console's own (its own check of the origin sees none of this): a request of such a page acted on
+    this console with the user's login (review 092 web r1). A link or the web interface's Open console - a
+    navigation - still opens it."""
+    found = {}
+    for name, value in headers:
+        found.setdefault(name.lower(), value.strip())
+    host = found.get("host", "").lower()
+    origin = found.get("origin")
+    if origin is not None and (not host or origin.lower() != f"https://{host}"):
+        return True
+    site = found.get("sec-fetch-site", "").lower()
+    opened = found.get("sec-fetch-mode", "").lower() == "navigate" and \
+        found.get("sec-fetch-dest", "document").lower() == "document"  # (a frame of another page: refused)
+    return bool(site) and site not in ("same-origin", "none") and not opened
+
+
 def without_cookie(value, name):
     """The Cookie header VALUE without the cookie NAME (the web interface's session: never ARTEX's to see)."""
     kept = [part.strip() for part in value.split(";") if part.strip() and part.strip().partition("=")[0] != name]
@@ -99,6 +125,12 @@ def upstream_head(line, headers, console_port, cookie_name):
     return ("\r\n".join(out) + "\r\n\r\n").encode("latin-1")
 
 
+def cut_off(sock):
+    """SOCK's connection ended (the plain socket's shutdown: whatever read waits on it ends)."""
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
 def pipe(a, b):
     """Bytes from A to B and from B to A until either side ends."""
     def one(src, dst):
@@ -128,6 +160,7 @@ class ConsoleProxy:
                  family=socket.AF_INET):
         self.allowed, self.upstream, self.console_port, self.cookie_name = allowed, upstream, console_port, cookie_name
         self.forward, self.context, self.used, self.closed = forward, context, time.monotonic(), False
+        self.places = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.listener = socket.socket(family, socket.SOCK_STREAM)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         for port in ports:
@@ -153,14 +186,32 @@ class ConsoleProxy:
                 conn, _ = self.listener.accept()
             except OSError:
                 return
-            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+            if not self.places.acquire(blocking=False):  # (every place taken: closed at once, no thread)
+                with contextlib.suppress(OSError):
+                    conn.close()
+                continue
+            try:
+                threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+            except RuntimeError:
+                self.places.release()
+                with contextlib.suppress(OSError):
+                    conn.close()
 
     def serve(self, raw):
         conn = None
+        # The handshake and the head within HEAD_DEADLINE in all: a per-read timeout alone let a client that sends a
+        # byte now and then hold its place without end.
+        # (the TLS socket once there: the plain one is detached from its descriptor by wrap_socket)
+        held = [raw]
+        cut = threading.Timer(HEAD_DEADLINE, lambda: cut_off(held[0]))
+        cut.daemon = True
         try:
             raw.settimeout(30)
+            cut.start()
             conn = self.context.wrap_socket(raw, server_side=True) if self.context else raw
+            held[0] = conn
             head, rest = read_head(conn)
+            cut.cancel()
             parsed = parse_head(head) if head else None
             if parsed is None:
                 conn.sendall(BAD)
@@ -168,6 +219,9 @@ class ConsoleProxy:
             line, headers = parsed
             if not self.allowed({name: value for name, value in headers}):
                 conn.sendall(REFUSED)
+                return
+            if from_another_page(headers):
+                conn.sendall(OTHER_PAGE)
                 return
             self.used = time.monotonic()
             try:
@@ -183,8 +237,10 @@ class ConsoleProxy:
         except (OSError, ssl.SSLError, ValueError):
             pass
         finally:
+            cut.cancel()
             with contextlib.suppress(OSError):
                 (conn or raw).close()
+            self.places.release()
 
     def close(self):
         self.closed = True

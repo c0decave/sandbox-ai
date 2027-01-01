@@ -52,7 +52,7 @@ HELP = {"start-failed": "fix the cause above, then: sandbox-ai resume {name}",
         "stop": "sandbox-ai resume {name} starts it again",
         "crash": "a fault of sandbox-ai's supervisor (its crash.log has the traceback: please report it); continue it "
                  "with: sandbox-ai resume {name}",
-        "unknown": "its supervisor.log (sandbox-ai session show {name}) and launcher.log may say more; "
+        "unknown": "its supervisor.log and launcher.log may say more (sandbox-ai logs {name} --supervisor); "
                    "sandbox-ai resume {name} starts it again"}
 # The help of an end by a signal its supervisor did not get (cause_at_end: from the sandbox, or aimed at it).
 AGENT_SIGNAL_HELP = ("look at the agent's last commands above (sandbox-ai why {name}): a kill, pkill or killall of its "
@@ -594,16 +594,25 @@ def network_helper(pid, proc=Path("/proc")):
     return None
 
 
+# Looks at the processes for the network helper once the sandbox's PID is known: the helper holds the sandbox's network
+# namespace before its first process runs, so one not found by then never comes (rootful Podman's netavark, a network
+# of its own) - each look read every process's name, every 2 s for the whole run.
+HELPER_LOOKS = 5
+
+
 class EndWatch:
     """While a sandbox runs: its network helper, and when it went (a helper gone before the sandbox is why it lost
     its network: pasta's end leaves the sandbox running, without a way out - its agent's requests time out or are
     refused). LOCATE() gives a PID of the sandbox (None while it starts); HELPER() the helper's PID when the launcher
-    started it itself (slirp4netns); GONE(line) is told once when it went. A stat every INTERVAL seconds."""
+    started it itself (slirp4netns); GONE(line) is told once when it went. A stat every INTERVAL seconds; no helper
+    found in LOOKS looks with the sandbox's PID: none is watched."""
 
-    def __init__(self, locate, helper=None, interval=2.0, delay=2.0, proc=Path("/proc"), clock=time.time, gone=None):
+    def __init__(self, locate, helper=None, interval=2.0, delay=2.0, proc=Path("/proc"), clock=time.time, gone=None,
+                 looks=HELPER_LOOKS):
         self.locate, self.given, self.interval, self.delay, self.proc, self.clock, self.gone = \
             locate, helper, interval, delay, Path(proc), clock, gone
         self.helper, self.helper_gone, self.stopping, self.thread = None, None, threading.Event(), None
+        self.looks, self.missed = looks, 0  # (looks with the sandbox's PID that found no helper: LOOKS, then none)
 
     def check(self):
         if self.helper is None:
@@ -614,6 +623,8 @@ class EndWatch:
                 return
             pid = self.locate()
             self.helper = network_helper(pid, self.proc) if pid else None
+            if pid and self.helper is None:
+                self.missed += 1
             return
         if self.helper_gone is None and (process_name(self.helper["pid"], self.proc) not in NETWORK_HELPERS
                                          or stat_start(self.helper["pid"], self.proc) != self.helper["start"]):
@@ -626,7 +637,7 @@ class EndWatch:
     def watch_end(self):
         if self.stopping.wait(self.delay):
             return
-        while not self.stopping.is_set() and self.helper_gone is None:
+        while not self.stopping.is_set() and self.helper_gone is None and self.missed < self.looks:
             try:
                 self.check()
             except Exception:  # noqa: BLE001 - a watch that fails says nothing, it never guesses

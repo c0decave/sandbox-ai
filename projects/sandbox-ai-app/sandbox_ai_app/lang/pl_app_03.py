@@ -867,6 +867,7 @@ TEXTS = {
     'Abilities': 'Możliwości',
     'Not a user or group ID: {value}': 'To nie jest identyfikator użytkownika ani grupy: {value}',
     "Whose sandbox-ai defaults: this machine's, or a host's (over SSH)": 'Czyje ustawienia domyślne sandbox-ai: tego komputera lub hosta (przez SSH)',
+    "Not measured: the run has no network of its own (its traffic is the host's).": 'Nie zmierzono: przebieg nie ma własnej sieci (jego ruch jest ruchem hosta).',
     # == app-15 ==
     '{name}: kept on no host this machine knows.': '{name}: nie ma go na żadnym hoście znanym temu komputerowi.',
     'it asks in a terminal': 'pyta w terminalu',
@@ -1799,6 +1800,7 @@ TEXTS = {
     'tools': 'narzędzia',
     "OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are filled in from sandbox-ai's preset (sandbox-ai llm add --provider)": 'OpenRouter, Mistral lub Melious: rodzaj, URL, API Anthropic i sekret klucza zostaną uzupełnione z ustawień wstępnych sandbox-ai (sandbox-ai llm add --provider)',
     'Where the archive becomes a session: on a host it is sent there over SSH ({command})': 'Gdzie archiwum staje się sesją: na host jest wysyłane przez SSH ({command})',
+    'Not measured: its processes cannot be read.': 'Nie zmierzono: jego procesów nie da się odczytać.',
     # == app-17 ==
     "Warning: {target} is a cloud's metadata service: the sandbox can take this host's cloud credentials there (its instance role, tokens).": 'Ostrzeżenie: {target} to usługa metadanych chmury: piaskownica może tam pobrać poświadczenia chmurowe tego hosta (jego rolę instancji, tokeny).',
     'sandbox-ai is installed on {host}.': 'sandbox-ai jest zainstalowany na {host}.',
@@ -2735,6 +2737,7 @@ TEXTS = {
     'Turn the timer off…': 'Wyłącz timer…',
     'once on wake': 'raz po wybudzeniu',
     'No model request of {name} counted yet (the connection proxy counts them).': 'Nie policzono jeszcze żadnego żądania modelu {name} (liczy je proxy połączeń).',
+    'Could not read what the model requests of {name} cost: {error}': 'Nie udało się odczytać kosztu żądań modelu {name}: {error}',
     'nearest: the choice for {use_case}': 'najbliższy: wybór dla {use_case}',
     'nearest: by the traffic light, nothing measured for it': 'najbliższy: według sygnalizacji świetlnej, nic dla niego nie zmierzono',
     "The server's memory (RAM, or the GPU's VRAM), for what fits it: a model needs about its size and a quarter more, against three quarters of this (sandbox-ai llm recommend, the Board's use case). Not said: this computer's for a server on its loopback, else not known": 'Pamięć serwera (RAM lub VRAM GPU), do oceny, co się zmieści: model potrzebuje mniej więcej swojego rozmiaru plus ćwierć, wobec trzech czwartych tej wartości (sandbox-ai llm recommend, zastosowanie Boardu). Bez podania: pamięć tego komputera dla serwera na jego loopbacku, w przeciwnym razie nieznana',

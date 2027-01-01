@@ -329,6 +329,7 @@ def build_one(entry, machine, out, tell, at):
             out(f"images: {printable(entry['target'], 60)} is being built already: left to that build")
             return "busy"
         old, old_base = image_ids(machine, image)
+        before = (load_state().get("previous") or {}).get(image)  # (an earlier rebuild's, not started yet)
         kept = keep_previous(machine, image, old)
         out(f"images: building {printable(entry['target'], 60)} ({entry['why']}; used by "
             f"{', '.join(entry.get('used_by') or []) or 'a start'})")
@@ -358,6 +359,7 @@ def build_one(entry, machine, out, tell, at):
                                                          "error": why, "told": entry["want"]}
         if kept and (status != 0 or old == new):
             untag(machine, old, previous_name(image))  # (nothing replaced: no name of the old one needed)
+            restore_previous(machine, image, before)
         if status == 0:
             out(f"images: {printable(entry['target'], 60)} built" + (
                 f" (the one before is {previous_name(image)} until the new one has started: podman tag "
@@ -394,6 +396,30 @@ def keep_previous(machine, image, old):
         if not state["previous"]:
             state.pop("previous")
     return True
+
+
+def restore_previous(machine, image, before):
+    """IMAGE:previous given back to BEFORE's image (state "previous" of an earlier rebuild whose new image has not
+    started yet) after a rebuild that replaced nothing - failed or unchanged: keep_previous had moved the name to the
+    image now and queued BEFORE's as replaced, so the image last known to run went without a name and was removed
+    (review 0.2.92 hosts r2)."""
+    if not isinstance(before, dict) or not isinstance(before.get("id"), str) or not before["id"]:
+        return
+    ident = before["id"][:12]
+    try:
+        done = machine.run(["podman", "tag", ident, previous_name(image)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if done.returncode != 0:
+        return  # (gone already: nothing to give the name to)
+    with changing() as state:
+        state.setdefault("previous", {})[image] = before
+        left = [i for i in state.get("replaced") or [] if not (isinstance(i, str) and i[:12] == ident)]
+        if left:
+            state["replaced"] = left
+        else:
+            state.pop("replaced", None)
 
 
 def untag(machine, ident, name):
@@ -559,15 +585,37 @@ def row_for(image, run=subprocess.run):
     return None
 
 
-def start_check(image):
+def look_ahead(image):
+    """row_for(IMAGE) - Podman's inspect of the image and its hashes, nothing begun - asked now in a thread of its own,
+    for start_check(IMAGE, row=...) later (the launcher begins it with its first question to Podman: the start's
+    checks run meanwhile instead of waiting for it). The function returned waits for it and gives the row, or the row
+    asked then where nothing was asked ahead (images_refresh off when it began). Never an error."""
+    found = {}
+
+    def look():
+        with contextlib.suppress(Exception):  # (as start_check's: no row, no note)
+            if setting() != "off" and os.geteuid() != 0 and not opted_out():
+                found["asked"] = True
+                found["row"] = row_for(image)
+    thread = threading.Thread(target=look, daemon=True)
+    thread.start()
+
+    def row():
+        thread.join(30)
+        return found.get("row") if found.get("asked") else row_for(image)
+    return row
+
+
+def start_check(image, row=None):
     """What a start of IMAGE says of it (start_note), begun now in a thread of its own: the function returned waits
-    for it (None: nothing to say). Never an error of the start."""
+    for it (None: nothing to say). ROW: look_ahead(IMAGE)'s function, its row asked already. Never an error of the
+    start."""
     found = {}
 
     def look():
         with contextlib.suppress(Exception):  # (a start note is a hint; the start goes on without it)
             if setting() != "off" and os.geteuid() != 0 and not opted_out():
-                found["note"] = start_note(image, row_for(image))
+                found["note"] = start_note(image, row() if row is not None else row_for(image))
     thread = threading.Thread(target=look, daemon=True)
     thread.start()
 

@@ -2254,7 +2254,10 @@ def restore_main(a, out):
         return 0
     if not confirm(f"Put these back as they were at {meta['created']}? (a checkpoint of the state now is taken "
                    "first)", a.yes):
-        out("Nothing changed.")
+        if a.json:  # (standard output is its answer alone: the shared {"ok": false} one - main.json_failure)
+            print("sandbox-ai checkpoint restore: nothing changed (not confirmed)", file=sys.stderr)
+        else:
+            out("Nothing changed.")
         return 1
     # Its start runs: paused while the restore runs and resumed after it - asked once on a terminal, --fix without
     # asking (dead-end round 9, slice 2: "sandbox-ai pause NAME first, resume it after" was the note).
@@ -2280,11 +2283,20 @@ def restore_main(a, out):
 
 
 def running_start(meta):
-    """The name of the start of META when it runs now, else None."""
-    with contextlib.suppress(Exception):
-        entry = module("starts").find(meta.get("name") or meta.get("start") or meta.get("run"))
-        if entry and entry.get("state") == "running":
-            return str(entry["name"])
+    """The name of the start of META when it runs now, else None. Found by its start's id first, then its run's, its
+    name last: the name it had when the checkpoint was taken may be another start's by now (renamed since: review 092
+    sessions r2, G2) - a start that ended, whose name a later start took, is never that one."""
+    ids = [ident for ident in (meta.get("start"), meta.get("run")) if isinstance(ident, str) and ident]
+    for ident in ids or [meta.get("name")]:  # (its name only for a record without ids: an older one's)
+        if not isinstance(ident, str) or not ident:
+            continue
+        try:
+            entry = module("starts").find(ident)
+        except Exception:  # noqa: BLE001 - not found by this one: the next is tried
+            continue
+        if not entry or ident not in (entry.get("id"), entry.get("run"), entry.get("name")):
+            continue
+        return str(entry["name"]) if entry.get("state") == "running" else None
     return None
 
 

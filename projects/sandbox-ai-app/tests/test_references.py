@@ -323,7 +323,13 @@ WRAPPERS = {"background": 0, "ThreadCall": 0, "thread": 0, "call_watched": 1, "s
             "root_job": 1, "on_root": 1, "run_job": 1,
             "job": 1,  # (file_properties: the Files page's root_job handed in as job=)
             "backend_call": 1,  # (the operator window's: its CALL in widgets.background, refusals said in its done)
-            "restart": 2}  # (kits_live_view.restart(parent, title, CALL): CALL in widgets.background - G-02, e40a075fb)
+            "restart": 2,  # (kits_live_view.restart(parent, title, CALL): CALL in widgets.background - G-02, e40a075fb)
+            # (row_work.start / row_work.each(page, instances, action, FUNCTION): FUNCTION in its runner - background -,
+            # the Sessions page's row commands held per row: 0.2.92 sessions-parallel; named with row_work only - a
+            # bare start() is no wrapper)
+            "row_work.start": 3, "row_work.each": 3,
+            "pool.map": 0}  # (concurrent.futures' pool.map(FUNCTION, ...) inside a function handed to background():
+#                            Stop all's hosts side by side)
 WORK_KEYWORDS = {"function", "work"}  # (background's work=True is a flag: only a callable there is work)
 PARTIALS = {"partial"}
 # Functions of the pages that return a slow callable (functools.partial(sai.host_run, host)) for a dialog of another
@@ -383,6 +389,12 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
 
 
 def call_name(node):
+    if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and \
+            node.func.value.id == "row_work":
+        return f"row_work.{node.func.attr}"  # (row_work's wrappers: WRAPPERS)
+    if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "pool" \
+            and node.func.attr == "map":
+        return "pool.map"
     return node.func.id if isinstance(node.func, ast.Name) else \
         node.func.attr if isinstance(node.func, ast.Attribute) else None
 

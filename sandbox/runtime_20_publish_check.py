@@ -863,8 +863,8 @@ def publish_refusal(server, client, refused, entry, headers):
 # the report show. Without the proxy (--no-proxy) or with the privacy check off there is no socket: the command says
 # so.
 
-PRECHECK_DIR = AGENT_HELPERS.PRECHECK_DIR
-PRECHECK_SOCKET = AGENT_HELPERS.PRECHECK_SOCKET
+PRECHECK_DIR = Path(AGENT_HELPERS.PRECHECK_DIR)
+PRECHECK_SOCKET = Path(AGENT_HELPERS.PRECHECK_SOCKET)
 PRECHECK_LIMIT = AGENT_HELPERS.PRECHECK_LIMIT      # bytes of one text
 PRECHECK_UNAVAILABLE = AGENT_HELPERS.PRECHECK_UNAVAILABLE
 PRECHECK_RATE = (30, 60)       # calls, seconds

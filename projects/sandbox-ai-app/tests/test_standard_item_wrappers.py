@@ -161,10 +161,14 @@ def test_the_right_click_menu_still_shows_each_entry(qapp):
 
 
 # Calls that wrap a QStandardItem (or a combo's model's item): none in the app. ALLOWED: (file, line text) pairs
-# proven safe, each with its reason - none needed so far.
+# proven safe, each with its reason.
 WRAPPING = re.compile(r"\.model\(\)\.item\(|\bmodel\.item\(|takeRow\(|\bmodel\.insertRow\(|QStandardItem\b|"
                       r"itemFromIndex\(|invisibleRootItem\(")
-ALLOWED = {}
+ALLOWED = {
+    # StartTree is a QTreeWidget: itemFromIndex gives its own QTreeWidgetItem (held by the tree), no QStandardItem
+    # wrapped - the selection read from its ranges (performance round 0.2.92, app pages p2)
+    ("start_tree.py", "item = self.itemFromIndex(index)"),
+}
 STRINGS = {tokenize.STRING, tokenize.COMMENT} | {getattr(tokenize, name) for name in (
     "FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END") if hasattr(tokenize, name)}
 

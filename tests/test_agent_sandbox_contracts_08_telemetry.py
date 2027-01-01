@@ -353,6 +353,14 @@ def test_start_memory_watch(scenario, monkeypatch, tmp_path):
     watch = s.start_memory_watch(a, tmp_path)
     if scenario == "happy":
         assert watch is started[0] and watch.session == tmp_path and watch.log is None
+        # its warnings (memory near the limit, the CPU limit holding it back, ...) go to the desktop alone: the
+        # phone gets only the 95 % ones (start_monitor; user 2026-12-31)
+        said = []
+        fake = SimpleNamespace(phone=lambda *args, **kw: said.append(("phone", args)),
+                               desktop_notification=lambda *args, **kw: said.append(("desktop", args)))
+        monkeypatch.setattr(s, "load_approvals_module", lambda: fake)
+        watch.notify("sandbox-ai: memory nearly full", "claude-1 uses 91 % of its memory")
+        assert said == [("desktop", ("sandbox-ai: memory nearly full", "claude-1 uses 91 % of its memory"))]
     else:
         assert watch is None and started == []
 
@@ -1573,6 +1581,7 @@ def test_stores_and_other_starts_folders_are_refused_for_any_start(tmp_path, mon
     for path in (data / "plugins/claude/x", state / "sessions/other/home", state / "mcp/demo/home",
                  data / "auth/.login-claude-a/home", tmp_path / "work"):
         path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o700)  # (each a HOME: 0700, as sandbox-ai makes them)
     for options in (["codex", "--workspace", str(data / "plugins/claude/x")],
                     ["claude", "--no-plugins", "--workspace", str(data / "plugins/claude/x")],
                     ["codex", "--workspace", str(tmp_path / "work"), "--state-dir", str(state / "sessions/other/home")],

@@ -11,6 +11,8 @@ items saved unasked before the stop, and a notice says what and how to take it b
 (or an older sandbox-ai there): the Stop question as before."""
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
                                QWidget)
@@ -165,9 +167,15 @@ def save_first(sai, answer, found, key):
     said()."""
     ids = to_save(answer, found, key)
     if ids:
-        result = sai.keep_save(key[0], key[1], ids)
+        # (one at a time: the stops of several starts run side by side - row_work - and two of one project write
+        # the same project file)
+        with SAVING:
+            result = sai.keep_save(key[0], key[1], ids)
         if result.get("saved"):
             SAID.append((key, result))
+
+
+SAVING = threading.Lock()  # save_first: one write of a project file at a time
 
 
 SAID = []  # [(key, keep_save result)] saved before a stop, said by said() on the GUI thread

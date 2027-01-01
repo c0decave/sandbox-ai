@@ -278,7 +278,7 @@ def test_dry_run_lists_mcp_without_starting(tmp_path, monkeypatch, capsys):
     module.definitions.side_effect = m.definitions
     for name in ("start_limits", "start_mounts", "start_env", "with_limits", "with_mounts", "default_limits",
                  "instance_for", "instance_of", "start_problems", "problems_text", "vpn_for_servers", "network_of",
-                 "lent_of"):
+                 "lent_of", "is_endpoint"):
         getattr(module, name).side_effect = getattr(m, name)
     monkeypatch.setattr(s, "load_mcp_module", lambda: module)
     s.main(["codex", "--mcp", "demo", "--dry-run"])
@@ -424,8 +424,9 @@ def test_ensure_running(scenario, tmp_path, monkeypatch):
     monkeypatch.setattr(m.subprocess, "Popen", popen)
     monkeypatch.setattr(m.launcher(), "remove_stale_pod", Mock(return_value=False))
     assert m.ensure_running("demo", a) == "started"
-    assert readers == [[sys.executable, "-I", str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/mcp.py"),
-                        "--internal-log", str(m.state_dir("demo"))]]  # (from its cached bytecode)
+    assert readers == [[sys.executable, "-I", str(ROOT / "sandbox/runcached.py"),
+                        str(ROOT / "sandbox/mcp_06_watch_log_reader.py"), "--internal-log",
+                        str(m.state_dir("demo"))]]  # (from its cached bytecode; mcp.py's last part alone)
     cmd = launched["cmd"]
     assert cmd[3] == "codex" and "--no-auth" in cmd and "--no-provider-defaults" in cmd
     assert cmd[cmd.index("--mcp-socket-dir") + 1] == str(s.mcp_socket_dir("demo"))
@@ -752,7 +753,8 @@ def test_image_server_starts_as_a_bridge_on_the_host(tmp_path, monkeypatch):
     assert cmd[2:5] == [str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/runtime.py"), "--internal-mcp-serve"]
     assert cmd[5] == str(s.mcp_socket_dir("ddg") / "server.sock") and cmd[6] == "--"
     # Each connection's container under the watch (what ends its processes is recorded), then podman run.
-    assert cmd[8:12] == ["-I", str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/mcp.py"), "--internal-watch"] and \
+    assert cmd[8:12] == ["-I", str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/mcp_06_watch_log_reader.py"),
+                         "--internal-watch"] and \
         cmd[12] == str(m.state_dir("ddg"))
     assert cmd[13:18] == ["ddg", "64m", "512m", "128", "--"]
     # With network: through the egress guard (its rules in the container's namespace before it runs), then podman run.

@@ -870,8 +870,10 @@ def glob_regex(pattern):
                 body = pattern[i + 1:j]
                 negate = body[:1] in ("!", "^")
                 body = body[1:] if negate else body
-                body = body.replace("\\", "\\\\").replace("[", "\\[").replace("&&", "&\\&").replace("~~", "~\\~") \
-                    .replace("||", "|\\|")
+                # (a ] first in the class is one of its characters: escaped - after the [^/ of [!]...] it closed the
+                # class, "[!]]x" matched neither ax nor ]x; as the app's since review 0.2.92 app2 r2)
+                body = body.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("&&", "&\\&") \
+                    .replace("~~", "~\\~").replace("||", "|\\|")
                 out.append(f"[^/{body}]" if negate else f"[{body}]")
                 i = j
         else:
@@ -1146,6 +1148,9 @@ class Exporter:
         # The links that stay inside the tree walked now (ROOT: its folder here; the HOME, the workspace): carried as
         # records of links.json (transfer_links.py), never followed and never a tar link member.
         self.links, self.root = [], None
+        # The HOME paths left out (canaries, logins and keys, links out of it, caches ...): the HOME's record that goes
+        # along (session_state.add_home_record) names none of them as removed at the other end (review 092 sessions r3)
+        self.home_left = set()
 
     def link(self, directory_fd, name, relative):
         """The link NAME of DIRECTORY_FD (RELATIVE: its path below the tree's top): carried when it stays inside the
@@ -1166,6 +1171,8 @@ class Exporter:
         self.links.append({"in": "workspace" if self.where else "home", "path": relative, "to": inside})
 
     def leave(self, relative, why, secret=False, **more):
+        if not self.where:
+            self.home_left.add(relative)
         if len(self.left_out) < 5000:
             self.left_out.append({"path": self.where + relative, "why": why, **({"secret": True} if secret else {}),
                                   **more})

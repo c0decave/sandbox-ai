@@ -289,8 +289,10 @@ REVIEWED = {
     "backend_02_projects_hosts.py": 3,  # resume --review-home / --restore-home; the fix plan's own words
     "backend_03_features.py": 10,  # builders for restart_question's terminal; canary_resume itself; update_all_restart
     #                                (sent only by update_restart.restart: canary_pause.first before and after)
-    "backend_05_arguments.py": 6,  # the argument builders
+    "backend_05_arguments.py": 7,  # the argument builders (restart_agent_args: also its --accepted-changes form, security r3)
     "browser_start.py": 2,  # restart with --browser: restart_question (instead)
+    "canaries_view.py": 1,  # Start it again of a start that ended under a canary's pause: the Sessions page's
+    #                         session("resume") (canary_pause.resume), the canary answered - test_review_092_app2_r2
     "checkpoints_dialog.py": 1,  # the resume after a restore of a start it paused itself: its refusal is the
     #                              canary's question (after_resume)
     "credentials_page.py": 1,  # secrets give --restart: restart_question

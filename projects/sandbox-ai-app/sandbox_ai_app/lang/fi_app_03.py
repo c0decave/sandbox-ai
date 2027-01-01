@@ -867,6 +867,7 @@ TEXTS = {
     'Abilities': 'Ominaisuudet',
     'Not a user or group ID: {value}': 'Ei käyttäjän tai ryhmän tunniste: {value}',
     "Whose sandbox-ai defaults: this machine's, or a host's (over SSH)": 'Kenen sandbox-ai-oletukset: tämän koneen tai isännän (SSH:n kautta)',
+    "Not measured: the run has no network of its own (its traffic is the host's).": 'Ei mitattu: ajolla ei ole omaa verkkoa (sen liikenne on koneen liikennettä).',
     # == app-15 ==
     '{name}: kept on no host this machine knows.': '{name}: ei ole millään tämän koneen tuntemalla isännällä.',
     'it asks in a terminal': 'se kysyy päätteessä',
@@ -1799,6 +1800,7 @@ TEXTS = {
     'tools': 'työkalut',
     "OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are filled in from sandbox-ai's preset (sandbox-ai llm add --provider)": 'OpenRouter, Mistral tai Melious: laji, URL, Anthropic-rajapinta ja avaimen salaisuus täytetään sandbox-ain esiasetuksesta (sandbox-ai llm add --provider)',
     'Where the archive becomes a session: on a host it is sent there over SSH ({command})': 'Missä arkistosta tulee istunto: isännälle se lähetetään SSH:n yli ({command})',
+    'Not measured: its processes cannot be read.': 'Ei mitattu: sen prosesseja ei voi lukea.',
     # == app-17 ==
     "Warning: {target} is a cloud's metadata service: the sandbox can take this host's cloud credentials there (its instance role, tokens).": 'Varoitus: {target} on pilven metatietopalvelu: hiekkalaatikko voi ottaa sieltä tämän koneen pilvitunnukset (sen instanssiroolin, tokenit).',
     'sandbox-ai is installed on {host}.': 'sandbox-ai on asennettu kohteeseen {host}.',
@@ -2731,6 +2733,7 @@ TEXTS = {
     'Turn the timer off…': 'Poista ajastin käytöstä…',
     'once on wake': 'kerran herätessä',
     'No model request of {name} counted yet (the connection proxy counts them).': 'Kohteen {name} mallipyyntöjä ei ole vielä laskettu (yhteyksien välityspalvelin laskee ne).',
+    'Could not read what the model requests of {name} cost: {error}': 'Kohteen {name} mallipyyntöjen hintaa ei voitu lukea: {error}',
     'nearest: the choice for {use_case}': 'lähin: käyttötarkoituksen {use_case} valinta',
     'nearest: by the traffic light, nothing measured for it': 'lähin: liikennevalon mukaan, sille ei ole mitattu mitään',
     "The server's memory (RAM, or the GPU's VRAM), for what fits it: a model needs about its size and a quarter more, against three quarters of this (sandbox-ai llm recommend, the Board's use case). Not said: this computer's for a server on its loopback, else not known": 'Palvelimen muisti (RAM tai GPU:n VRAM) sitä varten, mikä siihen mahtuu: malli tarvitsee noin kokonsa ja neljänneksen lisää, verrattuna kolmeen neljännekseen tästä (sandbox-ai llm recommend, Boardin käyttötarkoitus). Ei ilmoitettu: tämän koneen muisti loopback-palvelimelle, muuten tuntematon',

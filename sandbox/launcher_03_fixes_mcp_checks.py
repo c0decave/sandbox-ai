@@ -636,6 +636,12 @@ def check_mcp_names(a):
     if offer_network_switch(a, mcp, names, servers):  # (an egress-all server kept to its target: read again)
         servers = {**mcp.definitions(getattr(a, "project_document", None)),
                    **(getattr(a, "helper_definitions", None) or {})}
+    with contextlib.suppress(ValueError):  # (start_problems says what is wrong with a value)
+        for name in mcp.start_limits(a) if getattr(a, "mcp_limits", None) else ():
+            if name in names and mcp.is_endpoint(servers.get(name)):  # (review 0.2.92 launcher r1: an instance)
+                print(f"agent-sandbox: --mcp-limits {name}: {name} is reached at its endpoint "
+                      f"({printable(str(servers[name].get('endpoint')))}): it runs no container here, so its limits "
+                      "are not used", file=sys.stderr)
     missing = [name for name in names if name not in servers]
     hints, fixes = [], []
     # One the workspace's project file defines while the start reads no project file (--no-config): the start
@@ -825,6 +831,7 @@ def image_checks_apply(a):
 
 
 _IMAGE_PREFETCH = {}  # {Podman command: (thread, outcome)}: `podman image exists` of the agent's image, asked ahead
+_REFRESH_PREFETCH = {}  # {image: (image_refresh module, its look_ahead)}: whether the image is outdated, asked ahead
 
 
 def image_exists_run(a, image, what):
@@ -839,20 +846,35 @@ def image_exists_run(a, image, what):
 
 
 def prefetch_image_check(a):
-    """Begins the question whether the agent's image is there, in a thread of its own, at the start of validate: it
-    is answered while the other checks run (they take about as long as Podman does), and start_image_checks takes the
-    answer (once) instead of asking again - for the same command only; a start whose image changed meanwhile asks as
-    before. Nothing is asked where start_image_checks asks nothing. The command asked, or None."""
-    _IMAGE_PREFETCH.clear()  # (an answer of an earlier validate - a start that was refused and begins again - is stale)
+    """Begins the question whether the agent's image is there, in a thread of its own, once the start's options are
+    settled (launch_once, before its folders are planned; validate for a start that did not): it is answered while
+    the other checks run, and start_image_checks takes the answer (once) instead of asking again - for the same
+    command only; a start whose image changed meanwhile asks as before. Beside it, whether the image is outdated
+    (refresh_check: Podman's inspect of it, nothing begun) where the start looks at that. Asked once per start (A):
+    validate takes what launch_once began. Nothing is asked where start_image_checks asks nothing. The command asked,
+    or None."""
     image = getattr(a, "image", None)
-    if not image or not image_checks_apply(a):
+    applies = bool(image) and image_checks_apply(a)
+    key = tuple(podman_command(a, "image", "exists", image)) if applies else None
+    if key is not None and getattr(a, "image_prefetched", None) == key and key in _IMAGE_PREFETCH:
+        return key  # (begun for this start already)
+    _IMAGE_PREFETCH.clear()  # (an answer of an earlier validate - a start that was refused and begins again - is stale)
+    _REFRESH_PREFETCH.clear()
+    if not applies:
         return None
-    key = tuple(podman_command(a, "image", "exists", image))
     outcome = {}
     thread = threading.Thread(target=lambda: outcome.update(image_exists_run(a, image, f"is the image of {a.agent} there")),
                               daemon=True)
     _IMAGE_PREFETCH[key] = (thread, outcome)
+    a.image_prefetched = key
     thread.start()
+    outdated = refresh_image(a)
+    if outdated is not None:
+        try:
+            refresh = load_refresh_module()
+            _REFRESH_PREFETCH[outdated] = (refresh, refresh.look_ahead(outdated))
+        except Exception as exc:  # noqa: BLE001 - refresh_check looks then, as before
+            LOG.debug("image", "whether the start's image is outdated was not asked ahead", exc)
     return key
 
 
@@ -999,22 +1021,42 @@ def start_image_checks(a):
     return checked
 
 
-def refresh_check(a):
-    """image_refresh.start_check of the start A's own image (an agent's or a variant), begun now; None where a start
-    says nothing of it and begins no build: a dry run, another Podman (--podman-url), an MCP server's or a helper's
-    sandbox, an image named with --image, an --offline start, or with SANDBOX_AI_NO_AUTO_BUILD=1 (user report
-    2026-12-28: a test copy's start rebuilt and replaced the user's image)."""
+def refresh_image(a):
+    """The image of the start A whose outdated state it looks at (refresh_check): its own image (an agent's or a
+    variant); None where a start says nothing of it and begins no build: a dry run, another Podman (--podman-url), an
+    MCP server's or a helper's sandbox, an image named with --image, an --offline start, or with
+    SANDBOX_AI_NO_AUTO_BUILD=1 (user report 2026-12-28: a test copy's start rebuilt and replaced the user's image)."""
     image = getattr(a, "image", None)
     if not image or a.dry_run or a.podman_url or getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None) \
             or getattr(a, "image_given", False) or getattr(a, "offline", False) \
             or os.environ.get(AUTO_BUILD_OFF) == "1" or not str(image).startswith(f"localhost/{a.agent}-sandbox"):
         return None
+    return image
+
+
+def load_refresh_module():
+    """image_refresh.py, a copy of its own for each start (its state file read anew); in a run (RUN_MODULES) with the
+    run's images.py (services.py's), not a copy of its own with its doctor.py (1.1 MiB)."""
+    if RUN_MODULES is not None:
+        sys.modules.setdefault("sandbox_ai_images_for_image_refresh", load_services_module().images_module())
+    spec = importlib.util.spec_from_file_location("sandbox_ai_image_refresh_for_start",
+                                                  Path(__file__).resolve().parent / "image_refresh.py")
+    refresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(refresh)
+    return refresh
+
+
+def refresh_check(a):
+    """image_refresh.start_check of the start A's own image (refresh_image), begun now - with the row
+    prefetch_image_check asked ahead, if it did -; None where a start says nothing of it and begins no build."""
+    image = refresh_image(a)
+    if image is None:
+        return None
+    ahead = _REFRESH_PREFETCH.pop(image, None)
     try:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_image_refresh_for_start",
-                                                      Path(__file__).resolve().parent / "image_refresh.py")
-        refresh = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(refresh)
-        return refresh.start_check(image)
+        if ahead is not None:
+            return ahead[0].start_check(image, row=ahead[1])
+        return load_refresh_module().start_check(image)
     except Exception as exc:  # noqa: BLE001 - never a reason for a start to fail
         LOG.debug("image", "whether the start's image is outdated was not looked at", exc)
         return None
@@ -1688,9 +1730,11 @@ def mcp_plan(a):
     found = []
     for name in names:
         instance, limits, mounts, vpn = mcp_instance(a, name), None, [], None
-        if name in servers:
+        endpoint = name in servers and mcp.is_endpoint(servers[name])  # (no container: no limits, none of its own)
+        if name in servers and not endpoint:
             with contextlib.suppress(ValueError):
                 limits = mcp.default_limits(mcp.with_limits(name, servers[name], wanted.get(name)))
+        if name in servers:
             with contextlib.suppress(ValueError):
                 mounts = [{key: m.get(key, "ro") for key in ("target", "host", "mode")}
                           for m in mcp.with_mounts(name, servers[name], folders.get(name)).get("mounts", [])
@@ -1699,7 +1743,7 @@ def mcp_plan(a):
                 reaches, own = mcp.network_of(servers[name])
                 vpn = (own or started.get(name)) if reaches else None
         found.append({"name": name, "instance": instance, "socket": str(mcp_socket_dir(instance) / "server.sock"),
-                      "limits": limits, "own_limits": bool(wanted.get(name)), "own_mounts": mounts,
+                      "limits": limits, "own_limits": bool(wanted.get(name)) and not endpoint, "own_mounts": mounts,
                       # The VPN it reaches the network through (with a Tor profile its own Tor), None without one;
                       # whether that is the start's own tunnel, lent to it (one key, one tunnel: vpn.lends).
                       "vpn": vpn and str(vpn), "vpn_lent": vpn is not None and mcp.lent_of(started.get(name))[0]})
@@ -2055,7 +2099,7 @@ def device_entries(a):
     """[{"value", "path", "kind", "facts", "notes", "device"}] of every device asked for (--device, then --gpu):
     paths checked by parse_device, usb:VENDOR:PRODUCT[:SERIAL] resolved to the device's nodes through sysfs
     (devices.py), each with what the device rules judge (its FACTS)."""
-    module = load_devices_module()
+    module = load_devices_module() if a.device or a.gpu else None  # (none asked: devices.py is not loaded)
     entries = []
     for value in a.device:
         if value.startswith("usb:"):

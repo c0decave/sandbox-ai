@@ -554,6 +554,10 @@ TEXTS = {
     'Reached at its endpoint: no container of it runs here, so it has no network of its own; the relay reaches exactly that address and port.': {
         'en': 'Reached at its endpoint: no container of it runs here, so it has no network of its own; the relay reaches exactly that address and port.',
         'de': 'An seinem Endpunkt erreicht: Hier läuft kein Container davon, also hat er kein eigenes Netzwerk; das Relay erreicht genau diese Adresse und diesen Port.'},
+    # == MCP properties: an endpoint server offers no limits, folders, variables or VPN (review 0.2.92 app2 r1) ==
+    'Reached at its endpoint: no container of it runs here, so limits, folders, variables and a VPN do not apply.': {
+        'en': 'Reached at its endpoint: no container of it runs here, so limits, folders, variables and a VPN do not apply.',
+        'de': 'An seinem Endpunkt erreicht: Hier läuft kein Container davon, also gelten Limits, Ordner, Variablen und ein VPN nicht.'},
     # == MCP targets: the address you gave it, released (2026-11-27) ==
     'Release {targets}, the address you gave it': {
         'en': 'Release {targets}, the address you gave it',

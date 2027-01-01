@@ -620,6 +620,9 @@ TEXTS = {
     'No model request of {name} counted yet (the connection proxy counts them).': {
         'en': 'No model request of {name} counted yet (the connection proxy counts them).',
         'de': 'Noch keine Modellanfrage von {name} gezählt (der Verbindungs-Proxy zählt sie).'},
+    'Could not read what the model requests of {name} cost: {error}': {
+        'en': 'Could not read what the model requests of {name} cost: {error}',
+        'de': 'Was die Modellanfragen von {name} kosten, war nicht zu lesen: {error}'},
     '{name}: {cost} so far - {count} model requests': {
         'en': '{name}: {cost} so far - {count} model requests',
         'de': '{name}: bisher {cost} - {count} Modellanfragen'},

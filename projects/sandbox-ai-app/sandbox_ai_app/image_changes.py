@@ -79,8 +79,9 @@ def changes(argv):
         return False
     if words[0] == "build":
         return True
-    if words[0] == "update":
-        return True
+    if words[0] == "update":  # (`update mode`, the update check's read at the start and every hour: no image changes -
+        # every follower read its images again, and the Board asked the launcher once more for its verdict)
+        return words[1:2] != ["mode"]
     if words[0] == "images":
         return len(words) > 1 and not words[1].startswith("-") and words[1] not in READS
     return False

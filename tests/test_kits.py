@@ -1204,7 +1204,8 @@ def test_review_agent_trees_inside_a_store_are_refused(tmp_path, monkeypatch):
         del said[:]
         s.validate(s.parse_args(["claude", "--workspace", str(path), "--no-auth"]))
         assert any(re.search("lies inside|lies in ", text) for text in said), (path, said)
-    # The plugin store's own sandbox (--no-plugins, store as HOME) is fine.
+    # The plugin store's own sandbox (--no-plugins, store as HOME) is fine (run_in_store makes it 0700).
+    k.plugin_store("claude").chmod(0o700)
     s.validate(s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--no-auth", "--no-plugins",
                              "--no-default-kit", "--no-memory", "--state-dir", str(k.plugin_store("claude"))]))
 

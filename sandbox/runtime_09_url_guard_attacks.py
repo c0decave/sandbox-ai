@@ -264,12 +264,16 @@ def embed_unescaped(text):
         if "\\" in text else text
 
 
+EMBED_PRINTABLE = bytes(range(32, 127)) + b"\r\n\t"  # (the bytes embed_printable counts: taken out, the others are left)
+
+
 def embed_printable(data):
     """DATA decoded as text when it is nearly all printable ASCII (a decoded URL is), else None."""
     if not data:
         return None
-    text = data.decode("latin-1")
-    return text if sum(32 <= ord(c) < 127 or c in "\r\n\t" for c in text) >= 0.95 * len(text) else None
+    # (counted by bytes.translate, not character by character: a body's base64 runs are thousands of them, perf 092)
+    printable = len(data) - len(data.translate(None, EMBED_PRINTABLE))
+    return data.decode("latin-1") if printable >= 0.95 * len(data) else None
 
 
 BODY_UNPACK_LIMIT = 1048576   # bytes of an encoded (gzip, deflate) request body unpacked for a search
@@ -1298,7 +1302,8 @@ def attack_runs(base):
     for run in ATTACK_BASE64.findall(base)[:EMBED_RUN_LIMIT]:
         padded = run.rstrip("=").replace("-", "+").replace("_", "/")
         try:
-            found = embed_printable(base64.b64decode(padded + "=" * (-len(padded) % 4)))
+            # (binascii as base64.b64decode calls it, without its wrapper: the run is ASCII, ATTACK_BASE64)
+            found = embed_printable(binascii.a2b_base64(padded + "=" * (-len(padded) % 4)))
         except (ValueError, binascii.Error):
             continue
         if found:

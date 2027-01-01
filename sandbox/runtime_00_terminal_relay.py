@@ -1268,6 +1268,62 @@ def shell_client(socket_path, argv=(), tty=False, stdin=0, stdout=1, stderr=2, w
     return SHELL_NO_STATUS if status is None else max(0, min(255, status))
 
 
+# --- the control socket's client (macOS: the host's commands through `podman exec`) ----------------------------------
+#
+# The supervisor listens on CONTROL_DIR/control.sock, a host directory the agent cannot see (part 12: sandbox-ai net,
+# mode, approvals, spend and the like). macOS: the container runs in podman machine's Linux VM, and a Unix socket made
+# on one side of its shared folders (virtiofs) cannot be connected from the other. The launcher marks such a run
+# (config.json "machine": {"host": the Mac's address as the VM reaches it}); then the supervisor listens in
+# VM_CONTROL_DIR (the container's own /run, hidden from the agent as the control directory is), and the host's
+# commands reach it through `podman exec ... runtime.py --internal-control-client`. That client runs in the sandbox's
+# PID namespace, where control_peer_refused refuses every peer: a request of it is taken only with the token the
+# launcher wrote into the run's directory (EXEC_TOKEN, part 12). It is here, with what it needs, so that runtime.py
+# runs it from this part alone (TERMINAL_ENTRIES there): once for every such command of the host, ~300 -> ~50 ms of CPU
+# and 35 -> ~20 MiB in the VM (moved out of parts 12 and 13 in 0.2.92, nothing changed).
+
+CONTROL_DIR = Path("/sandbox/control")
+VM_CONTROL_DIR = Path("/run/sandbox-control")
+# The control client's exit status when the supervisor's control socket is not there (yet): the host says "does not
+# answer yet", as for a socket of its own (net.ask_machine; a start registered a moment ago is still coming up).
+CONTROL_NOT_UP = 3
+CONTROL_REQUEST_LIMIT = 65536
+CONTROL_LIMIT = 4 << 20  # bytes of one request (rules reload sends the human's rulesets; up to 1 MiB each file)
+
+
+def control_client(source=None, out=None, paths=None, timeout=60):
+    """--internal-control-client (macOS: `podman exec` runs it in the container for `sandbox-ai net`, `workspace`
+    and `mcp`): one request line from SOURCE (stdin) to the supervisor's control socket, its answer to OUT (stdout).
+    Only bytes are passed on; the supervisor checks the request's token (control_server)."""
+    source = source or sys.stdin.buffer
+    out = out or sys.stdout.buffer
+    paths = paths or (VM_CONTROL_DIR / "control.sock", CONTROL_DIR / "control.sock")
+    # As much as the control server takes (CONTROL_LIMIT: a rules reload sends the human's rulesets).
+    line = source.readline(CONTROL_LIMIT + 1)
+    if not line.endswith(b"\n") or len(line) > CONTROL_LIMIT:
+        print(f"agent-sandbox: one request line of at most {CONTROL_LIMIT >> 20} MiB is expected", file=sys.stderr)
+        return 2
+    path = next((p for p in paths if Path(p).exists()), None)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        try:
+            if path is None:
+                raise FileNotFoundError
+            client.connect(str(path))
+        except FileNotFoundError:  # (its supervisor not listening yet - a start still coming up - or gone since)
+            print("agent-sandbox: the sandbox does not answer yet: its control socket is not there", file=sys.stderr)
+            return CONTROL_NOT_UP
+        client.sendall(line)
+        answer = b""
+        while not answer.endswith(b"\n") and len(answer) <= CONTROL_REQUEST_LIMIT * 64:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            answer += chunk
+    out.write(answer)
+    out.flush()
+    return 0
+
+
 def terminal_relay_main(argv):
     """This file as a program (`python3 -I -S TERMINAL_RELAY_PATH --internal-attach-relay|--internal-shell-relay
     SOCKET`): the relay, as runtime.py's entry points of the same names run it; 2 for anything else."""

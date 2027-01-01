@@ -236,9 +236,9 @@ with `redact_activity`; you cannot read the logs).
   host's; 2 in `paranoid`), processes (4096; 2048 in `high`, 1024 in `paranoid`); `/tmp` at most half the memory
   unless `--tmp-size SIZE`. "Killed" (exit 137) or "Resource temporarily unavailable" on fork may be one; the human
   raises them at a start (`--memory 16g`) or later, and is warned when you work at 80 % of one for most of 10
-  minutes. Check `/sandbox/session/resources.json` before something big; build and test with little parallelism.
-  Files in `/tmp`, `/var/tmp` and HOME are memory. From 92 % all is slow; near it the launcher ends the largest
-  process but you; an OOM kill of the supervisor ends the run (`sandbox-ai why NAME`).
+  minutes. Check `/sandbox/session/resources.json` before something big; build and test with `nproc` jobs (the CPU
+  limit). Files in `/tmp`, `/var/tmp` and HOME are memory. From 92 % all is slow; near it the launcher ends the
+  largest process but you; an OOM kill of the supervisor ends the run (`sandbox-ai why NAME`).
 - The kernel is narrowed, and what you run meets that as plain errors: `io_uring` is "Operation not permitted"
   (programs fall back); a system call newer than sandbox-ai's table is "Function not implemented"; a socket that is
   not unix, inet, inet6 or netlink for routes is "Address family not supported"; a new namespace (`unshare`,
@@ -536,7 +536,7 @@ settings, read-only, above every settings file of yours and the project's): chan
 | Sound | `--audio virtual --image-variant media` (after `sandbox-ai images recipe media --from claude` and `sandbox-ai build media`) | `sandbox-ai resume NAME --restart --audio virtual --image-variant media` |
 | Publishing to npm, PyPI, crates.io, GitLab, GitHub | `--publish KIND` (after `sandbox-ai publish-logins add KIND --secret NAME`) | `sandbox-ai resume NAME --restart --publish KIND` |
 | An API key | `--api-key HOST=NAME` (the key stays out of the sandbox) or `--secret-env NAME` (after `sandbox-ai secrets set NAME`) | `sandbox-ai secrets give $SANDBOX_AI_RUN NAME --api-key HOST` (then `export NAME=...` as the command prints); `--secret-env`: `sandbox-ai secrets give $SANDBOX_AI_RUN NAME --env` (new shells only: start one) |
-| More memory, CPUs, processes | `--memory SIZE`, `--cpus N`, `--pids N` | `sandbox-ai limits $SANDBOX_AI_RUN --memory 16g` (and `--swap`, `--cpus`, `--pids`) |
+| More memory, CPUs, processes | `--memory SIZE`, `--cpus N`, `--pids N` | `sandbox-ai limits $SANDBOX_AI_RUN --memory 16g` (`--swap`, `--cpus`, `--pids`; `--keep`: later starts too) |
 | A larger `/tmp` | `--tmp-size SIZE` | `sandbox-ai resume NAME --restart --tmp-size SIZE` |
 | Containers inside the sandbox | `--nested-containers` | `sandbox-ai resume NAME --restart --nested-containers` |
 | A program needing io_uring, another socket family or a kernel call the sandbox lacks | `SANDBOX_AI_SYSCALL_FILTER=off sandbox-ai claude` for that start (never in the modes `high` and `paranoid`); namespaces: `--nested-containers` | restart needed |

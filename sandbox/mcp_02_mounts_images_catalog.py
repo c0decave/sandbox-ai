@@ -1,4 +1,4 @@
-# Part 2 of 5 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
+# Part 2 of 6 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
 # it and before the part after it, so that the names are the ones of mcp.py.
 def mount_records(definition):
     """[{"path", "dev", "ino"}] of an image server's host folders, as image_command mounts them (mounted_host; the
@@ -594,7 +594,7 @@ def newer_pin(definition, entry=None):
         if not isinstance(catalog, str):
             return None
         try:
-            known = json.loads(catalog_env_file().read_text())
+            known = json_read_once(catalog_env_file())
         except (OSError, ValueError, RecursionError):
             return None
         entries = known.get(catalog) if isinstance(known, dict) else None
@@ -603,6 +603,8 @@ def newer_pin(definition, entry=None):
             return None
         pin = {"image": cached.get("image"), "rootfs": cached.get("rootfs")}
         signed = cached.get("signature") == "good"
+    if definition.get("signed_by") and not signed:
+        return None  # (a signed server takes only a signed entry - update_plan: a pin nobody verified is no newer one)
     found = {}
     if isinstance(definition.get("image"), str) and isinstance(pin.get("image"), str) and \
             pin["image"] != definition["image"]:
@@ -928,15 +930,15 @@ RESTART_EFFECT = ("its open MCP connections end now (a tool call under way fails
                   "START --restart)")
 
 
-def older_instances(name, definition=None):
-    """[{"instance", "runs", "defined"}]: the running instances of server NAME whose image (a Bubblewrap instance: its
-    rootfs's SHA-256) is another than DEFINITION (default: its definition now) names - started before it was
-    updated."""
+def older_instances(name, definition=None, running=None):
+    """[{"instance", "runs", "defined"}]: the running instances of server NAME (RUNNING: instances(NAME), when known)
+    whose image (a Bubblewrap instance: its rootfs's SHA-256) is another than DEFINITION (default: its definition now)
+    names - started before it was updated."""
     definition = definitions().get(name) if definition is None else definition
     if not isinstance(definition, dict):
         return []
     found = []
-    for instance in instances(name):
+    for instance in instances(name) if running is None else running:
         state = load_state(instance)
         if isinstance(state.get("rootfs"), str) and isinstance(definition.get("rootfs"), dict):
             runs, defined = state["rootfs"], definition["rootfs"].get("sha256")
@@ -1051,7 +1053,7 @@ def cached_entry(definition):
     if not isinstance(catalog, str) or not isinstance(source, str):
         return None
     try:
-        known = json.loads(catalog_env_file().read_text())
+        known = json_read_once(catalog_env_file())
     except (OSError, ValueError, RecursionError):
         return None
     entries = known.get(catalog) if isinstance(known, dict) else None
@@ -1071,7 +1073,7 @@ def catalog_optional(definition, variable):
     if not isinstance(catalog, str) or not isinstance(source, str):
         return False
     try:
-        known = json.loads(catalog_env_file().read_text())
+        known = json_read_once(catalog_env_file())
     except (OSError, ValueError, RecursionError):
         return False
     entries = known.get(catalog) if isinstance(known, dict) else None
@@ -1112,7 +1114,7 @@ def below_recommended(definition):
     was last read here: recommended_file), {} when none or not known."""
     catalog, ident = definition.get("catalog"), definition.get("source")
     try:
-        known = json.loads(recommended_file().read_text())
+        known = json_read_once(recommended_file())
         wanted = known.get(catalog, {}).get(ident) if isinstance(known, dict) else None
         wanted = checked_limits(wanted) if isinstance(wanted, dict) else {}
     except (OSError, ValueError, AttributeError, RecursionError):
@@ -1775,7 +1777,9 @@ def exchange_rows(start=None, server=None):
     on its disk. ValueError for a start that is not there."""
     import heapq
     x = exchange_module()
-    sessions = launcher().load_sessions_module()
+    # (the sessions module as `sandbox-ai list` has it: the launcher is loaded only where it needs it - `mcp exchange`
+    # loaded it, and the runtime with it, to find the start directories: 46 -> 25 MiB)
+    sessions = starts_module().module("sessions")
     places = []  # (start name, base)
     if start is not None:
         try:

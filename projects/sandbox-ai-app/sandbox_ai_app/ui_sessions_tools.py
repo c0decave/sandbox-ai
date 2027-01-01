@@ -9,7 +9,7 @@ import re
 from PySide6.QtWidgets import QInputDialog
 from PySide6.QtCore import QTimer
 
-from . import agents_live_view, applog, backend, state, stop_keep, why_view, widgets
+from . import agents_live_view, applog, backend, row_work, state, stop_keep, why_view, widgets
 from .host_choice import on_host
 from .widgets import outcome, safe_tooltip, set_enabled, show_text
 from .files import printable, printable_text
@@ -514,9 +514,17 @@ class SessionToolsMixin:
         stale_host = host not in (None, LOCAL) and host in self.remote_problems
         why = tr("Choose a host above (or select a start of the host to clean up on).") if host is None else \
             self.unanswered(host, tr("{host} does not answer.", host=printable(host))) if stale_host else None
-        set_enabled(self.manage_buttons["clean"], why is None, why)
         set_enabled(self.manage_buttons["usage"], why is None, why)
+        why = why or self.clean_wait(host)
+        set_enabled(self.manage_buttons["clean"], why is None, why)
         set_enabled(self.manage_buttons["optimize"], why is None, why)
+
+    def clean_wait(self, host):
+        """Why Clean up… and Optimize… wait on HOST: a command acts on one of its starts now (row_work) - they may
+        remove what it changes. None: they need not."""
+        doing = row_work.on_host(self, host) if host is not None else None
+        return None if doing is None else tr("A start of this host is {doing} Clean up waits until that is done.",
+                                             doing=doing)
 
     def clean_host(self, instance=None):
         """The host Clean up… acts on: the one chosen above, else (All hosts) the selected start's; None: neither."""
@@ -554,8 +562,10 @@ class SessionToolsMixin:
             self.command_done(title, result, error, quiet_success=False)
             if host != LOCAL:
                 self.refresh_remote([host])
-        background(lambda: self.sai.host_run(host, "rename", old, new, timeout=60), owner=self, work=True,
-                   source=list(self.manage_buttons.values()), timeout=90, done=done)
+        # (its row held, not the page: row_work)
+        row_work.start(self, [instance], "rename", lambda: self.sai.host_run(host, "rename", old, new, timeout=60),
+                       timeout=90, runner=background, done=done,
+                       what=f"sandbox-ai rename {old} {new}" + (f" on {host}" if host != LOCAL else ""))
 
     def note_ends(self, host, instances):
         """Starts of HOST seen stopped that ran at the last look: told together a few seconds later (ends that came
@@ -922,8 +932,8 @@ class SessionToolsMixin:
             stop_keep.with_lists(self, self.sai, [(host, i.name) for host, starts in targets.items() for i in starts
                                                   if i.state != "orphaned"],
                                  lambda lists: self.stop_all(lists, targets),
-                                 source=[self.stop_button, self.stop_all_button],
-                                 runner=background)
+                                 runner=row_work.runner(self, [i for starts in targets.values() for i in starts],
+                                                        run=background))
             return True
         self.log_asked("stop all", detail="; ".join(
             f"{'this machine' if host == LOCAL else printable(host)}: " + ", ".join(printable(i.name) for i in starts)
@@ -941,17 +951,20 @@ class SessionToolsMixin:
             return False
         hosts = list(targets)
 
-        def run():
-            results = []
-            for host in hosts:
-                try:
-                    for instance in targets[host]:  # what to save first (stop_keep): refused, that host stops nothing
-                        stop_keep.save_first(self.sai, answer, found, (host, instance.name))
-                    results.append((host, self.sai.host_run(host, "stop", "--all", "--yes", timeout=900)
-                                    if host != LOCAL else self.sai.call("stop", "--all", "--yes", timeout=900)))
-                except Exception as exc:  # noqa: BLE001 - said with the others
-                    results.append((host, (1, "", str(exc))))
-            return results
+        def one(host):
+            try:
+                for instance in targets[host]:  # what to save first (stop_keep): refused, that host stops nothing
+                    stop_keep.save_first(self.sai, answer, found, (host, instance.name))
+                return host, (self.sai.host_run(host, "stop", "--all", "--yes", timeout=900)
+                              if host != LOCAL else self.sai.call("stop", "--all", "--yes", timeout=900))
+            except Exception as exc:  # noqa: BLE001 - said with the others
+                return host, (1, "", str(exc))
+
+        def run():  # (each host's stop --all side by side, at most widgets.PARALLEL at once; said in their order)
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(widgets.PARALLEL, len(hosts))),
+                                                       thread_name_prefix="sandbox-ai-app-stop-all") as pool:
+                return list(pool.map(one, hosts))
 
         def done(results, error):
             if error is not None:
@@ -971,8 +984,10 @@ class SessionToolsMixin:
             remote = [host for host in hosts if host != LOCAL]
             if remote:
                 self.refresh_remote(remote)
-        background(run, owner=self, work=True, source=[self.stop_button, self.stop_all_button], timeout=1900,
-                   done=done)
+        # (the rows it stops held, each saying so - not the page: a stopped session's Delete waits for nothing -,
+        # and Stop all itself until it is done; each host's stop --all side by side: run)
+        row_work.start(self, [i for starts in targets.values() for i in starts], "stop", run, timeout=1900,
+                       runner=background, done=done, hold=[self.stop_all_button])
         return True
 
     def end_unregistered(self, instance, asked=False):
@@ -991,8 +1006,8 @@ class SessionToolsMixin:
             if error is not None:
                 warn(self, tr("Stop"), tr("Not stopped: {error}", error=printable_text(error)))
             self.refresh_soon()
-        background(self.sai.end_launcher, pid, owner=self, work=True, source=[self.stop_button], timeout=30,
-                   done=ended, what=f"ending the launcher process {pid} (a start that has not registered)")
+        row_work.start(self, [instance], "stop", self.sai.end_launcher, pid, timeout=30, runner=background, done=ended,
+                       what=f"ending the launcher process {pid} (a start that has not registered)")
 
     def stop(self, instance=None, asked=False, found=None):
         """Stop the selected start (several: each), or INSTANCE; asked first unless ASKED (the human chose Stop
@@ -1006,14 +1021,13 @@ class SessionToolsMixin:
         if instance is None:
             return
         host = getattr(instance, "host", LOCAL)
-        sources = [self.stop_button, *self.session_buttons.values(), *self.run_buttons]
         if instance.kind == "unregistered":
             self.end_unregistered(instance, asked)
             return
         if instance.kind != "mcp" and found is None:
             stop_keep.with_lists(self, self.sai, [(host, instance.name)],
-                                 lambda lists: self.stop(instance, asked, lists), source=sources,
-                                 runner=background)
+                                 lambda lists: self.stop(instance, asked, lists),
+                                 runner=row_work.runner(self, [instance], run=background))
             return
         self.log_asked("stop", instance, f"wait {self.stop_wait.value()} s" + (" (asked already)" if asked else ""))
         what = {"session": tr("session {name}", name=printable(instance.name)),
@@ -1068,7 +1082,8 @@ class SessionToolsMixin:
             if instance.kind == "mcp":
                 return self.sai.stop_mcp(instance.mcp)
             return self.sai.stop_run(instance.run)
-        background(stopping, owner=self, work=True, source=sources, timeout=wait + 420, done=ended, what=what)
+        # (its row held, not the page: another start's stop runs beside it - row_work)
+        row_work.start(self, [instance], "stop", stopping, timeout=wait + 420, runner=background, done=ended, what=what)
 
     def command_done(self, title, result, error, quiet_success=True):
         status, out, err = outcome(result, error)

@@ -1841,22 +1841,39 @@ class SentBody:
     def __init__(self):
         self.chunks, self.total, self.over = [], 0, False
 
+    def add(self, payload):
+        """PAYLOAD, the body's next piece, kept as it is (no copy) while the body is within CHANGES_BODY_LIMIT."""
+        if not self.over:
+            self.total += len(payload)
+            if self.total > CHANGES_BODY_LIMIT:
+                self.over, self.chunks = True, []
+            else:
+                self.chunks.append(payload)
+
     def watch(self, parts):
         for raw, payload in parts:
-            if not self.over:
-                self.total += len(payload)
-                if self.total > CHANGES_BODY_LIMIT:
-                    self.over, self.chunks = True, []
-                else:
-                    self.chunks.append(payload)
+            self.add(payload)
             yield raw, payload
 
     def changes(self, forwarded, why=None):
-        """[change] (body_changes) of the body as it went on (FORWARDED: a Capture of all of it, or None) against the
-        agent's; [] when nothing differs or either is unknown."""
-        if self.over or forwarded is None or forwarded.total > CHANGES_BODY_LIMIT or forwarded.total != len(forwarded.buffer):
+        """[change] (body_changes) of the body as it went on (FORWARDED: a SentBody its pieces were added to as they went,
+        a Capture of all of it, or None) against the agent's; [] when nothing differs or either is unknown. Pieces that
+        went on as the very ones the agent sent (no step rewrote one: the usual request) differ in nothing - neither
+        body is put together again (perf 092: a 4 MiB body was held four times over at its end)."""
+        if self.over or forwarded is None:
             return []
-        return body_changes(b"".join(self.chunks), forwarded.data, why)
+        if isinstance(forwarded, SentBody):
+            if forwarded.over:
+                return []
+            went = forwarded.chunks
+            if len(went) == len(self.chunks) and all(piece is sent for piece, sent in zip(went, self.chunks)):
+                return []
+            after = b"".join(went)
+        elif forwarded.total > CHANGES_BODY_LIMIT or forwarded.total != len(forwarded.buffer):
+            return []
+        else:
+            after = forwarded.data
+        return body_changes(b"".join(self.chunks), after, why)
 
 
 WIRE_FRAMING_MOST = 20000  # framing pieces (chunk size lines and ends, a trailer) the wire record of one body keeps

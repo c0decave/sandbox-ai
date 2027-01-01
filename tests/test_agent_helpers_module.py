@@ -210,7 +210,7 @@ def test_runtime_and_the_module_share_one_set_of_names(tmp_path):
                  "HOOK_VALUE_LIMIT", "FULL_ARGUMENTS_LIMIT", "PRECHECK_LIMIT", "BROWSER_SOCKET", "PUBLISH_SECONDS",
                  "agent_call", "hook_value", "arguments_window", "printable_text"):
         assert getattr(s.RUNTIME, name) is getattr(HELPERS, name), name
-    assert s.RUNTIME.HOOK_SOCKET == HELPERS.HOOK_SOCKET and s.RUNTIME.GIT_TOKENS == HELPERS.GIT_TOKENS
+    assert str(s.RUNTIME.HOOK_SOCKET) == HELPERS.HOOK_SOCKET and str(s.RUNTIME.GIT_TOKENS) == HELPERS.GIT_TOKENS
     assert s.HOOK_COMMAND.split()[2] == s.AGENT_HELPERS_PATH == "/sandbox/agent_helpers.py"
     assert s.RUNTIME_GIT_HELPER.split()[2] == s.AGENT_HELPERS_PATH
     # the agents' own hook configs (the OpenCode plugin, Pi, DSH, OpenCode 2, Hermes' guard) name it as well

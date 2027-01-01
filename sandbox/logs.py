@@ -799,18 +799,24 @@ def entry_log_dir(entry):
     return start_log_dir(str(entry.get("name")))
 
 
+def supervisor_log(entry):
+    """{"path", "why"} of the supervisor.log of the start ENTRY (start_logs' row): read without its log directory, which
+    a stopped start's options (the launcher, its project file) decide - `logs NAME --supervisor` loaded the launcher
+    for a row it never showed (performance round 0.2.92 cli p1)."""
+    directory = entry.get("directory")
+    if entry.get("kind") in ("session", "mcp") and directory:
+        path = Path(directory) / "supervisor.log"
+        return {"path": str(path), "why": None if path.exists() else "not written yet"}
+    return {"path": None, "why": "a run without a kept start writes to its terminal: it has no supervisor.log (a "
+                                 "session has one)"}
+
+
 def start_logs(entry):
     """{log: {"path", "why"}} of the start ENTRY, for each of START_LOGS: PATH where that log is (None: it has none),
     WHY when it has none or none yet (said as such)."""
     kind, directory = entry.get("kind"), entry.get("directory")
     running = entry.get("state") in ("running", "paused")
-    found = {}
-    if kind in ("session", "mcp") and directory:
-        path = Path(directory) / "supervisor.log"
-        found["supervisor"] = {"path": str(path), "why": None if path.exists() else "not written yet"}
-    else:
-        found["supervisor"] = {"path": None, "why": "a run without a kept start writes to its terminal: it has no "
-                                                    "supervisor.log (a session has one)"}
+    found = {"supervisor": supervisor_log(entry)}
     path = launcher_log()
     found["launcher"] = {"path": str(path), "why": None if path.exists() else "not written yet"}
     log_dir = None if kind == "mcp" else entry_log_dir(entry)
@@ -937,7 +943,7 @@ def log_path(which, target):
     entry = find_start(str(target)) if os.sep not in str(target) else None
     if entry is None:
         return None, f"no start or directory named {target} (sandbox-ai list shows the starts)"
-    found = start_logs(entry)[which]
+    found = supervisor_log(entry) if which == "supervisor" else start_logs(entry)[which]
     return (Path(found["path"]) if found["path"] else None), found["why"]
 
 

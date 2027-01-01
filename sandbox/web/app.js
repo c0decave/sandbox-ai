@@ -19,7 +19,7 @@ const state = {
   help: null, helpFor: null,  // help.json's sections once loaded; the page whose (?) opened Help
   formHost: null,  // the host of the new start's form, when another than the table's was chosen there
   // safeguards: the records seen per host (the first look only notes them), every other poll asks the host
-  safeguardsSeen: new Set(), safeguardsPrimed: new Set(), safeguardTick: 0, safeguardsNotifier: null, safeguardMuted: {},
+  safeguardsSeen: new Set(), safeguardsPrimed: new Set(), safeguardTick: 0, safeguardsMissed: false, safeguardsNotifier: null, safeguardMuted: {},
 };
 const AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"];
 const PAGES = [
@@ -856,6 +856,9 @@ function confirmIn(container, text, yes, onYes, options) {
   asking.set(container, entry);
   const nodes = ask(text, yes, async (event) => {
     event.target.disabled = true;
+    // (what was answered runs now: its Cancel cancels nothing - it brought the row's buttons back while a stop ran,
+    // a second stop or a delete beside it; review 092 web r2, F6)
+    nodes[2].disabled = true;
     try { await onYes(event); } finally { entry.restore(); }
   }, () => { entry.restore(); if (opts.onCancel) opts.onCancel(); }, opts.kind);
   clear(container).append(...nodes);
@@ -1860,10 +1863,16 @@ function safeguardsNotifier() {
 }
 
 // Every other poll (10 s: it is a command on that host); an older sandbox-ai there has no safeguards: no toasts.
-async function pollSafeguards() {
+// A tab in the background reads none (its toasts would go unseen; a command every 10 s for nothing): shown again,
+// it reads them at once (startsShownAgain) - performance round 0.2.92, web. NOW: that read, outside the ticks.
+async function pollSafeguards(now) {
   const notifier = safeguardsNotifier();
-  state.safeguardTick = (state.safeguardTick + 1) % 2;
-  if (state.safeguardTick) { notifier.flush(); return; }
+  if (!now) {
+    state.safeguardTick = (state.safeguardTick + 1) % 2;
+    if (state.safeguardTick) { notifier.flush(); return; }
+  }
+  if (pageHidden()) { state.safeguardsMissed = true; notifier.flush(); return; }
+  state.safeguardsMissed = false;
   const host = state.host;
   let records;
   try { records = await api("GET", hostPath("/safeguards")); } catch (e) { return; }
@@ -2231,7 +2240,18 @@ async function render() {
 }
 
 async function logout() {
-  try { await api("POST", "/api/logout"); } catch (e) { /* the session is gone either way */ }
+  // (a session already gone - 401 - is logged out; the token of an earlier login of this browser - page-outdated: the
+  // cookie names a later one - ends the session the cookie names, with its own token; anything else is said and the
+  // page stays: never a login shown over a session that lives on - review 0.2.92 web r3)
+  try { await api("POST", "/api/logout"); }
+  catch (e) {
+    let failure = e instanceof ApiError && e.status === 401 ? null : e;
+    if (e instanceof ApiError && e.code === "page-outdated") {
+      try { state.me = await api("GET", "/api/me"); await api("POST", "/api/logout"); failure = null; }
+      catch (again) { failure = again instanceof ApiError && again.status === 401 ? null : again; }
+    }
+    if (failure) { failed(t("Could not log out"))(failure); return; }
+  }
   stopPage();
   render();
 }
@@ -2312,12 +2332,14 @@ async function poll() {
 }
 
 function pageHidden() { return typeof document !== "undefined" && document.hidden === true; }
-// The starts' lists the poll left out while the tab was in the background, read as soon as it is shown again.
+// The starts' lists (and the safeguards) the poll left out while the tab was in the background, read as soon as it
+// is shown again.
 function startsShownAgain() {
   if (!state.me || pageHidden()) return;
   const main = document.getElementById("main");
   if (state.page === "terminals") refreshTerminalStarts(main, true);
   if (state.page === "starts") refreshStarts(main);
+  if (state.safeguardsMissed) pollSafeguards(true).catch(() => {});
 }
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", startsShownAgain);
 
@@ -2471,7 +2493,13 @@ function show(page) {
   const moved = state.shown !== addressFor(page);
   state.page = page;
   state.shown = addressFor(page);
-  if (typeof location !== "undefined" && location.hash !== addressFor(page)) location.hash = addressFor(page);
+  if (typeof location !== "undefined" && location.hash !== addressFor(page)) {
+    // (an address without its page or host - the bare one, a link or bookmark #doctor - made whole in place: a step of
+    // Back of its own led to the same page again, and that press did nothing - review 0.2.92 web r3)
+    const where = addressOf();
+    if ((!where.page || (where.page === page && !where.host)) && typeof history !== "undefined" && typeof history.replaceState === "function") history.replaceState(history.state, "", addressFor(page));
+    else location.hash = addressFor(page);
+  }
   for (const button of document.querySelectorAll("nav button")) {
     const current = button.dataset.page === page;
     button.classList.toggle("selected", current);
@@ -2646,7 +2674,7 @@ function loadSuggested(s) {
   const found = {};
   for (const e of startLoad(s)) {
     const argv = Array.isArray(e.argv) ? e.argv : [];
-    if (argv.length === 4 && argv[0] === "limits" && LOAD_OPTIONS[argv[2]] && /^(none|[0-9]+(\.[0-9]+)?[kmgtKMGT]?)$/.test(String(argv[3]))) found[LOAD_OPTIONS[argv[2]]] = String(argv[3]);
+    if ((argv.length === 4 || (argv.length === 5 && argv[4] === "--keep")) && argv[0] === "limits" && LOAD_OPTIONS[argv[2]] && /^(none|[0-9]+(\.[0-9]+)?[kmgtKMGT]?)$/.test(String(argv[3]))) found[LOAD_OPTIONS[argv[2]]] = String(argv[3]);
   }
   return found;
 }
@@ -2655,7 +2683,7 @@ function loadButton(main, s) {
   return iconRowButton("limits", t("Raise limit…"), s.name, s.host, { title: t("A higher limit for the rest of its run (sandbox-ai limits): you choose the value"), onclick: () => resourcesCard(main, s, loadSuggested(s)) });
 }
 
-function startRow(s, starts, main, all) {
+function startRow(s, starts, main, all, later) {
   const host = s.host;
   const actions = el("td", { class: "actions" });
   const run = async (button, action, body) => busy(button, async () => {
@@ -2670,135 +2698,139 @@ function startRow(s, starts, main, all) {
   const stopText = mcp ? t("Stop the MCP server {name} on {host}? The starts it serves lose it until it starts again.", { name: s.name, host })
     : t("Stop {name} on {host}? What runs in it ends; {home}", { name: s.name, host,
       home: s.keep ? t("its HOME is kept: Resume starts it again.") : s.home === "own" ? t("its HOME is a folder of its own, which stays.") : t("its HOME is not kept: it is discarded with the start.") });
-  const stop = rowButton(t("Stop"), s.name, host, { onclick: () => mcp ? confirmIn(actions, stopText, t("Yes, stop it"), () => run(stop, "stop", { confirm: true }), { trigger: stop })
-    : confirmStop(actions, s.name, host, stopText, (body) => run(stop, "stop", body), { trigger: stop }) });
-  if (s.attachable) actions.append(iconRowButton("attach", t("Attach"), s.name, host, { class: "primary", title: t("its terminal, in a tab of this page (detach: Ctrl-b d)"), onclick: () => openTerminal({ kind: "attach", name: s.name, host }, `${s.name}`) }));
-  // A shell of yours in it, under the agent's rules (sandbox-ai shell): a tab of its own each time.
-  if (s.attachable && (s.state === "running" || s.state === "orphaned")) actions.append(iconRowButton("shell", t("Shell"), s.name, host, { title: t("a shell of yours in this sandbox, under the agent's rules (sandbox-ai shell)"), onclick: () => openTerminal({ kind: "shell", name: s.name, host }, t("shell: {name}", { name: s.name })) }));
-  if (s.state === "running" && !mcp) actions.append(act(t("Pause"), "pause", { title: t("freeze it as it is (sandbox-ai pause)") }), stop,
-    iconRowButton("allow", t("Network…"), s.name, host, { title: t("what it may reach now: allow, revoke, what was allowed and refused during the run"), onclick: () => networkCard(main, s) }),
-    iconRowButton("limits", t("Resources…"), s.name, host, { title: t("workspaces, devices and resource limits while it runs"), onclick: () => resourcesCard(main, s) }),
-    rowButton(t("Security mode…"), s.name, host, { title: t("its security mode now; change it while it runs, or with a restart (sandbox-ai mode)"), onclick: () => modeCard(main, s) }),
-    pentestButton(main, s, actions));
-  // Login… of a Claude start: which login it uses, another given (sandbox-ai login give: running, or stopped and kept)
-  if (s.agent === "claude" && !mcp && (s.state === "running" || (s.state === "stopped" && s.keep))) actions.append(
-    rowButton(t("Login…"), s.name, host, { title: t("which login it uses (fingerprint); the central login, the setup token or another session's given (sandbox-ai login give)"), onclick: () => loginCard(main, s) }));
-  else if (s.state === "running" || (s.state === "paused" && mcp)) actions.append(stop);
-  // (one a canary paused: its Resume asks with the canary named and sends the explicit answer - canaryAsk)
-  if (s.state === "paused" && !mcp && s.paused_by === "canary") actions.append(iconRowButton("resume", t("Resume…"), s.name, host, { class: "danger", title: t("a canary paused it: asked first (sandbox-ai canaries resume)"),
-    onclick: (event) => canaryAsk(actions, host, s.name, String(s.canary || ""), () => { if (state.page === "starts") refreshStarts(main, true); }, event.currentTarget || event.target) }), stop);
-  else if (s.state === "paused" && !mcp) actions.append(act(t("Resume"), "resume", { title: t("thaw it (sandbox-ai resume)") }), stop);
-  // An orphaned start (its supervisor gone, its pod on): stopped from here - its pod ends -, a kept one resumed - ended
-  // first, then started again -, as sandbox-ai stop|resume take it (dead-end round R12, hotfix 0.2.90: only Why… and
-  // Logs… were here)
-  if (s.state === "orphaned" && !mcp) {
-    if (s.keep) {
-      // (its resume ends what runs in it first: asked as its Stop is)
-      const resumeIt = () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, again), again) : reviewThenResume(main, s, again);
-      const again = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => confirmIn(actions, t("Resume {name} on {host}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.", { name: s.name, host }), t("Yes, resume it"), resumeIt, { trigger: again }) });
-      actions.append(again);
+  // the LLM server it works with (--llm NAME[:MODEL]): its status button, and named below the workspace
+  const llm = !mcp && typeof s.llm === "string" && LLM_CHOICE.test(s.llm) ? s.llm : null;
+  // (its buttons: made now, or by LATER when the row comes near the view - rowsFilledLater)
+  const fill = () => {
+    const stop = rowButton(t("Stop"), s.name, host, { onclick: () => mcp ? confirmIn(actions, stopText, t("Yes, stop it"), () => run(stop, "stop", { confirm: true }), { trigger: stop })
+      : confirmStop(actions, s.name, host, stopText, (body) => run(stop, "stop", body), { trigger: stop }) });
+    if (s.attachable) actions.append(iconRowButton("attach", t("Attach"), s.name, host, { class: "primary", title: t("its terminal, in a tab of this page (detach: Ctrl-b d)"), onclick: () => openTerminal({ kind: "attach", name: s.name, host }, `${s.name}`) }));
+    // A shell of yours in it, under the agent's rules (sandbox-ai shell): a tab of its own each time.
+    if (s.attachable && (s.state === "running" || s.state === "orphaned")) actions.append(iconRowButton("shell", t("Shell"), s.name, host, { title: t("a shell of yours in this sandbox, under the agent's rules (sandbox-ai shell)"), onclick: () => openTerminal({ kind: "shell", name: s.name, host }, t("shell: {name}", { name: s.name })) }));
+    if (s.state === "running" && !mcp) actions.append(act(t("Pause"), "pause", { title: t("freeze it as it is (sandbox-ai pause)") }), stop,
+      iconRowButton("allow", t("Network…"), s.name, host, { title: t("what it may reach now: allow, revoke, what was allowed and refused during the run"), onclick: () => networkCard(main, s) }),
+      iconRowButton("limits", t("Resources…"), s.name, host, { title: t("workspaces, devices and resource limits while it runs"), onclick: () => resourcesCard(main, s) }),
+      rowButton(t("Security mode…"), s.name, host, { title: t("its security mode now; change it while it runs, or with a restart (sandbox-ai mode)"), onclick: () => modeCard(main, s) }),
+      pentestButton(main, s, actions));
+    // Login… of a Claude start: which login it uses, another given (sandbox-ai login give: running, or stopped and kept)
+    if (s.agent === "claude" && !mcp && (s.state === "running" || (s.state === "stopped" && s.keep))) actions.append(
+      rowButton(t("Login…"), s.name, host, { title: t("which login it uses (fingerprint); the central login, the setup token or another session's given (sandbox-ai login give)"), onclick: () => loginCard(main, s) }));
+    else if (s.state === "running" || (s.state === "paused" && mcp)) actions.append(stop);
+    // (one a canary paused: its Resume asks with the canary named and sends the explicit answer - canaryAsk)
+    if (s.state === "paused" && !mcp && s.paused_by === "canary") actions.append(iconRowButton("resume", t("Resume…"), s.name, host, { class: "danger", title: t("a canary paused it: asked first (sandbox-ai canaries resume)"),
+      onclick: (event) => canaryAsk(actions, host, s.name, String(s.canary || ""), () => { if (state.page === "starts") refreshStarts(main, true); }, event.currentTarget || event.target) }), stop);
+    else if (s.state === "paused" && !mcp) actions.append(act(t("Resume"), "resume", { title: t("thaw it (sandbox-ai resume)") }), stop);
+    // An orphaned start (its supervisor gone, its pod on): stopped from here - its pod ends -, a kept one resumed - ended
+    // first, then started again -, as sandbox-ai stop|resume take it (dead-end round R12, hotfix 0.2.90: only Why… and
+    // Logs… were here)
+    if (s.state === "orphaned" && !mcp) {
+      if (s.keep) {
+        // (its resume ends what runs in it first: asked as its Stop is)
+        const resumeIt = () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, again), again) : reviewThenResume(main, s, again);
+        const again = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => confirmIn(actions, t("Resume {name} on {host}? It runs on without its supervisor: what runs in it now ends first (save your work in it), then it starts again with its kept HOME.", { name: s.name, host }), t("Yes, resume it"), resumeIt, { trigger: again }) });
+        actions.append(again);
+      }
+      actions.append(stop);
     }
-    actions.append(stop);
-  }
-  // Delete: a kept session that is stopped, and one that runs, is paused or orphaned - that one stopped first, in the
-  // same question ({"stop": true}; dead-end R28: its row had no Delete, as the app's had none before R26). One the
-  // row showed stopped that runs again meanwhile (start-running) is asked about right there, then stopped and deleted.
-  const deleteIt = (button, body) => busy(button, async () => {
-    try { await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/delete`, host), body); }
-    catch (e) {
-      if (e instanceof ApiError && e.code === "start-running" && !body.stop) {
-        confirmIn(actions, t("{name} on {host} runs now. Stop it and delete it with its kept HOME? What runs in it ends; what is in that HOME is gone for good.", { name: s.name, host }),
-          t("Yes, stop and delete it"), () => deleteIt(button, Object.assign({}, body, { stop: true })), { trigger: button });
+    // Delete: a kept session that is stopped, and one that runs, is paused or orphaned - that one stopped first, in the
+    // same question ({"stop": true}; dead-end R28: its row had no Delete, as the app's had none before R26). One the
+    // row showed stopped that runs again meanwhile (start-running) is asked about right there, then stopped and deleted.
+    const deleteIt = (button, body) => busy(button, async () => {
+      try { await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/delete`, host), body); }
+      catch (e) {
+        if (e instanceof ApiError && e.code === "start-running" && !body.stop) {
+          confirmIn(actions, t("{name} on {host} runs now. Stop it and delete it with its kept HOME? What runs in it ends; what is in that HOME is gone for good.", { name: s.name, host }),
+            t("Yes, stop and delete it"), () => deleteIt(button, Object.assign({}, body, { stop: true })), { trigger: button });
+          return;
+        }
+        failed(t(RUN_FAILED.delete, { name: s.name, host }))(e);
         return;
       }
-      failed(t(RUN_FAILED.delete, { name: s.name, host }))(e);
-      return;
+      if (state.page === "starts") refreshStarts(main, true);
+    });
+    const live = ["running", "paused", "orphaned"].includes(s.state);
+    if (!mcp && s.keep && (s.state === "stopped" || live)) {
+      const first = live ? { stop: true } : {};
+      const resume = s.state !== "stopped" ? null : iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, resume), resume) : reviewThenResume(main, s, resume) });
+      const remove = iconRowButton("delete", t("Delete"), s.name, host, { class: "danger", title: live ? t("stop it and remove it with its kept HOME; asked first (sandbox-ai stop, then delete)") : t("remove it with its kept HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, (live ? t("Stop {name} on {host} now and delete it with its kept HOME? What runs in it ends; what is in that HOME is gone for good.", { name: s.name, host })
+        : t("Delete {name} on {host} with its kept HOME? What is in that HOME is gone for good.", { name: s.name, host }))
+        + (s.artex ? " " + t("ARTEX's data (its findings) is kept: Delete with ARTEX's data… removes both.") : ""),
+        live ? t("Yes, stop and delete it") : t("Yes, delete it"), () => deleteIt(remove, Object.assign({ confirm: true }, first)), { trigger: remove }) });
+      if (resume) actions.append(resume);
+      actions.append(remove);
+      // ARTEX's data of it (its findings) goes only when asked for: a button of its own, asked first too.
+      if (s.artex) {
+        const purge = rowButton(t("Delete with ARTEX's data…"), s.name, host, { class: "danger", title: t("remove it with its kept HOME and ARTEX's data (its findings); asked first (sandbox-ai delete --artex-data delete)"), onclick: () => confirmIn(actions, live ? t("Stop {name} on {host} now and delete it with its kept HOME and ARTEX's data (its findings)? What runs in it ends; both are gone for good.", { name: s.name, host })
+          : t("Delete {name} on {host} with its kept HOME and ARTEX's data (its findings)? Both are gone for good.", { name: s.name, host }),
+          t("Yes, delete both"), () => deleteIt(purge, Object.assign({ confirm: true, artex_data: "delete" }, first)), { trigger: purge }) });
+        actions.append(purge);
+      }
     }
-    if (state.page === "starts") refreshStarts(main, true);
-  });
-  const live = ["running", "paused", "orphaned"].includes(s.state);
-  if (!mcp && s.keep && (s.state === "stopped" || live)) {
-    const first = live ? { stop: true } : {};
-    const resume = s.state !== "stopped" ? null : iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => s.paused_by === "canary" ? canaryAsk(actions, host, s.name, String(s.canary || ""), () => reviewThenResume(main, s, resume), resume) : reviewThenResume(main, s, resume) });
-    const remove = iconRowButton("delete", t("Delete"), s.name, host, { class: "danger", title: live ? t("stop it and remove it with its kept HOME; asked first (sandbox-ai stop, then delete)") : t("remove it with its kept HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, (live ? t("Stop {name} on {host} now and delete it with its kept HOME? What runs in it ends; what is in that HOME is gone for good.", { name: s.name, host })
-      : t("Delete {name} on {host} with its kept HOME? What is in that HOME is gone for good.", { name: s.name, host }))
-      + (s.artex ? " " + t("ARTEX's data (its findings) is kept: Delete with ARTEX's data… removes both.") : ""),
-      live ? t("Yes, stop and delete it") : t("Yes, delete it"), () => deleteIt(remove, Object.assign({ confirm: true }, first)), { trigger: remove }) });
-    if (resume) actions.append(resume);
-    actions.append(remove);
-    // ARTEX's data of it (its findings) goes only when asked for: a button of its own, asked first too.
-    if (s.artex) {
-      const purge = rowButton(t("Delete with ARTEX's data…"), s.name, host, { class: "danger", title: t("remove it with its kept HOME and ARTEX's data (its findings); asked first (sandbox-ai delete --artex-data delete)"), onclick: () => confirmIn(actions, live ? t("Stop {name} on {host} now and delete it with its kept HOME and ARTEX's data (its findings)? What runs in it ends; both are gone for good.", { name: s.name, host })
-        : t("Delete {name} on {host} with its kept HOME and ARTEX's data (its findings)? Both are gone for good.", { name: s.name, host }),
-        t("Yes, delete both"), () => deleteIt(purge, Object.assign({ confirm: true, artex_data: "delete" }, first)), { trigger: purge }) });
-      actions.append(purge);
+    // A damaged start (no readable session.json): deleted from here, asked first (sandbox-ai delete NAME --yes)
+    if (s.state === "damaged") {
+      const removeDamaged = iconRowButton("delete", t("Delete…"), s.name, host, { class: "danger", title: t("remove the damaged start and its HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("{name} on {host} is damaged (its session.json cannot be read). Delete it with its HOME? What is in that HOME is gone for good.", { name: s.name, host }),
+        t("Yes, delete it"), () => run(removeDamaged, "delete", { confirm: true }), { trigger: removeDamaged }) });
+      actions.append(removeDamaged);
     }
-  }
-  // A damaged start (no readable session.json): deleted from here, asked first (sandbox-ai delete NAME --yes)
-  if (s.state === "damaged") {
-    const removeDamaged = iconRowButton("delete", t("Delete…"), s.name, host, { class: "danger", title: t("remove the damaged start and its HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("{name} on {host} is damaged (its session.json cannot be read). Delete it with its HOME? What is in that HOME is gone for good.", { name: s.name, host }),
-      t("Yes, delete it"), () => run(removeDamaged, "delete", { confirm: true }), { trigger: removeDamaged }) });
-    actions.append(removeDamaged);
-  }
-  const newer = newerImageButton(s, host, actions, () => { if (state.page === "starts") refreshStarts(main, true); });
-  if (newer) actions.prepend(newer);
-  const raiseLimit = loadButton(main, s);  // (it keeps working at a limit: that step first)
-  if (raiseLimit) actions.prepend(raiseLimit);
-  if (mcp) actions.append(...attachControls(s, starts, main));
-  if (!mcp && s.state !== "damaged") {
-    const rename = rowButton(t("Rename…"), s.name, host, { onclick: () => askRename(actions, s, main, rename) });
-    actions.append(rename);
-  }
-  // A kept start (a session), running or not, as one self-sufficient file (sandbox-ai board export): downloaded
-  if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state)) {
-    const exported = iconRowButton("export", t("Export"), s.name, host, { title: t("one file another machine imports: its options, MCP and LLM servers, rulesets, kits, presets and image recipes - folders as placeholders, secrets by name only (sandbox-ai board export)"),
-      onclick: () => exportSession(s, exported) });
-    actions.append(exported);
-  }
-  // A second session there from its state (sandbox-ai session duplicate): its own HOME with the agent's conversation
-  if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state))
-    actions.append(iconRowButton("copy", t("Duplicate…"), s.name, host, { title: t("a second session from its state: its own HOME (the agent's conversation continued on its own), memory and checkpoints; the workspace shared or copied (sandbox-ai session duplicate)"), onclick: () => duplicateCard(main, s) }));
-  // A new sandbox with its settings, its own HOME and conversation, or a preset of yours made of them (sandbox-ai
-  // session new-from, session preset on its host) - the app's New from this sandbox (weekly review R3-A, B13)
-  if (!mcp && s.kind === "session" && ["running", "paused", "stopped"].includes(s.state))
-    actions.append(rowButton(t("New from…"), s.name, host, { title: t("a new sandbox with its settings - its own HOME and conversation - or a preset of yours made of them (sandbox-ai session new-from, session preset)"), onclick: () => newFromCard(main, s) }));
-  // Its saved options, one taken out for its later starts without starting it (sandbox-ai session options there) -
-  // the app's Allowances revoke of what a session keeps (weekly review R3-A, B13)
-  if (!mcp && s.kind === "session" && s.keep && ["running", "paused", "stopped"].includes(s.state))
-    actions.append(rowButton(t("Saved options…"), s.name, host, { title: t("what its next start takes: one taken out for its later starts, without starting it (sandbox-ai session options --drop-option)"), onclick: () => savedOptionsCard(main, s) }));
-  // To another host (sandbox-ai session copy|move, relayed by the service's machine): where its folders go is asked of
-  // that host first and shown, changeable, before anything is sent
-  if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state) && (state.hosts || []).some(h => h.name !== host))
-    actions.append(iconRowButton("export", t("To host…"), s.name, host, { title: t("copy or move this session with its state to another host and continue it there (sandbox-ai session copy, session move)"), onclick: () => transferCard(main, s) }));
-  // Its workspace's files on its host (sandbox-ai folder list|get|put|own there): down to this computer, up from it
-  if (!mcp && String(s.workspace || "").startsWith("/"))
-    actions.append(rowButton(t("Workspace files…"), s.name, host, { onclick: () => filesCard(main, s) }));
-  // More… starts it again with more only when it keeps its start (a run without one has nothing to start again
-  // with: the CLI refuses); a running or paused one without it still gets the longer stop
-  if (!mcp && (s.keep ? ["running", "paused", "stopped"].includes(s.state) : ["running", "paused"].includes(s.state)))
-    actions.append(iconRowButton("resume-with", t("More…"), s.name, host, { title: s.keep ? t("resume with folders, mounts or MCP servers added, restart, stop with a longer wait") : t("stop with a longer wait"), onclick: () => moreCard(main, s) }));
-  actions.append(rowButton(t("History"), s.name, host, { onclick: () => historyCard(main, s) }));
-  // what runs for it now (sandbox-ai session parts NAME): its proxy, VPN, browser, Cairn, services, ...
-  if (!mcp && s.artex && s.state === "running") actions.append(rowButton(t("ARTEX console…"), s.name, host, { title: t("ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)"), onclick: () => artexCard(main, s) }));
-  if (!mcp && ["running", "paused"].includes(s.state)) actions.append(rowButton(t("Parts…"), s.name, host, { title: t("what runs for it now - its agent's container, the proxy, a VPN, the browser, Cairn, services, MCP servers - each with its state and the option that names it (sandbox-ai session parts)"), onclick: () => partsCard(main, s) }));
-  // why it ended (sandbox-ai why NAME): by what, its last lines, what to do
-  if (!mcp && ["stopped", "orphaned"].includes(s.state)) actions.append(rowButton(t("Why…"), s.name, host, { title: t("Why the selected start ended: by what, its last lines, what to do - asked on its host (sandbox-ai why)"), onclick: () => whyCard(main, s) }));
-  // its own logs, read only (sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls, logs NAME, approvals history)
-  if (s.state !== "damaged") actions.append(rowButton(t("Logs…"), s.name, host, { title: t("its supervisor log, the launcher log, its MCP calls, blocked egress and file access, the approvals history - read only (sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls)"), onclick: () => logsCard(main, s) }));
-  // its workspaces as they were (sandbox-ai checkpoint): listed, taken now, compared, restored after a preview
-  if (!mcp && s.state !== "damaged") actions.append(iconRowButton("checkpoints", t("Checkpoints…"), s.name, host, { title: t("the workspaces as they were when it started (and later): what changed, put back (sandbox-ai checkpoint)"), onclick: () => checkpointsCard(main, s) }));
-  // its agent's memory and the agents' session files, read only (sandbox-ai session memory|files): while it runs, or
-  // once stopped with its HOME kept
-  if (!mcp && (["running", "paused", "orphaned"].includes(s.state) || (s.state === "stopped" && s.keep))) {
-    actions.append(iconRowButton("memory", t("Memory…"), s.name, host, { title: t("its agent's memory file and auto memory: the live copy while it runs, else what went back to the project's memory store (sandbox-ai session memory)"), onclick: () => inspectCard(main, s, "memory") }),
-      iconRowButton("files", t("Session files…"), s.name, host, { title: t("the agents' own session files in its HOME, one shown as a conversation; the start's folder as one archive (sandbox-ai session files, export)"), onclick: () => inspectCard(main, s, "files") }));
-  }
-  // its storage (sandbox-ai gc --check --home NAME): its HOME by kind, its project's logs and checkpoints, what can
-  // be done with it, each with its saving and command
-  if (!mcp && s.keep && s.state !== "damaged") actions.append(iconRowButton("storage", t("Storage…"), s.name, host, { title: t("its HOME by kind, the logs and checkpoints of its project, its growth, and what can be freed - each with its command (sandbox-ai gc --check --home NAME)"), onclick: () => storageCard(main, host, s.name) }));
-  // the LLM server it works with (--llm NAME[:MODEL]): what that server has loaded and uses now, while it runs
-  const llm = !mcp && typeof s.llm === "string" && LLM_CHOICE.test(s.llm) ? s.llm : null;
-  if (llm && ["running", "paused"].includes(s.state)) actions.append(rowButton(t("LLM status"), s.name, host, { title: t("what the LLM server {value} has loaded and uses now", { value: llm }), onclick: () => llmStatusCard(main, s) }));
+    const newer = newerImageButton(s, host, actions, () => { if (state.page === "starts") refreshStarts(main, true); });
+    if (newer) actions.prepend(newer);
+    const raiseLimit = loadButton(main, s);  // (it keeps working at a limit: that step first)
+    if (raiseLimit) actions.prepend(raiseLimit);
+    if (mcp) actions.append(...attachControls(s, starts, main));
+    if (!mcp && s.state !== "damaged") {
+      const rename = rowButton(t("Rename…"), s.name, host, { onclick: () => askRename(actions, s, main, rename) });
+      actions.append(rename);
+    }
+    // A kept start (a session), running or not, as one self-sufficient file (sandbox-ai board export): downloaded
+    if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state)) {
+      const exported = iconRowButton("export", t("Export"), s.name, host, { title: t("one file another machine imports: its options, MCP and LLM servers, rulesets, kits, presets and image recipes - folders as placeholders, secrets by name only (sandbox-ai board export)"),
+        onclick: () => exportSession(s, exported) });
+      actions.append(exported);
+    }
+    // A second session there from its state (sandbox-ai session duplicate): its own HOME with the agent's conversation
+    if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state))
+      actions.append(iconRowButton("copy", t("Duplicate…"), s.name, host, { title: t("a second session from its state: its own HOME (the agent's conversation continued on its own), memory and checkpoints; the workspace shared or copied (sandbox-ai session duplicate)"), onclick: () => duplicateCard(main, s) }));
+    // A new sandbox with its settings, its own HOME and conversation, or a preset of yours made of them (sandbox-ai
+    // session new-from, session preset on its host) - the app's New from this sandbox (weekly review R3-A, B13)
+    if (!mcp && s.kind === "session" && ["running", "paused", "stopped"].includes(s.state))
+      actions.append(rowButton(t("New from…"), s.name, host, { title: t("a new sandbox with its settings - its own HOME and conversation - or a preset of yours made of them (sandbox-ai session new-from, session preset)"), onclick: () => newFromCard(main, s) }));
+    // Its saved options, one taken out for its later starts without starting it (sandbox-ai session options there) -
+    // the app's Allowances revoke of what a session keeps (weekly review R3-A, B13)
+    if (!mcp && s.kind === "session" && s.keep && ["running", "paused", "stopped"].includes(s.state))
+      actions.append(rowButton(t("Saved options…"), s.name, host, { title: t("what its next start takes: one taken out for its later starts, without starting it (sandbox-ai session options --drop-option)"), onclick: () => savedOptionsCard(main, s) }));
+    // To another host (sandbox-ai session copy|move, relayed by the service's machine): where its folders go is asked of
+    // that host first and shown, changeable, before anything is sent
+    if (!mcp && s.keep && ["running", "paused", "stopped"].includes(s.state) && (state.hosts || []).some(h => h.name !== host))
+      actions.append(iconRowButton("export", t("To host…"), s.name, host, { title: t("copy or move this session with its state to another host and continue it there (sandbox-ai session copy, session move)"), onclick: () => transferCard(main, s) }));
+    // Its workspace's files on its host (sandbox-ai folder list|get|put|own there): down to this computer, up from it
+    if (!mcp && String(s.workspace || "").startsWith("/"))
+      actions.append(rowButton(t("Workspace files…"), s.name, host, { onclick: () => filesCard(main, s) }));
+    // More… starts it again with more only when it keeps its start (a run without one has nothing to start again
+    // with: the CLI refuses); a running or paused one without it still gets the longer stop
+    if (!mcp && (s.keep ? ["running", "paused", "stopped"].includes(s.state) : ["running", "paused"].includes(s.state)))
+      actions.append(iconRowButton("resume-with", t("More…"), s.name, host, { title: s.keep ? t("resume with folders, mounts or MCP servers added, restart, stop with a longer wait") : t("stop with a longer wait"), onclick: () => moreCard(main, s) }));
+    actions.append(rowButton(t("History"), s.name, host, { onclick: () => historyCard(main, s) }));
+    // what runs for it now (sandbox-ai session parts NAME): its proxy, VPN, browser, Cairn, services, ...
+    if (!mcp && s.artex && s.state === "running") actions.append(rowButton(t("ARTEX console…"), s.name, host, { title: t("ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)"), onclick: () => artexCard(main, s) }));
+    if (!mcp && ["running", "paused"].includes(s.state)) actions.append(rowButton(t("Parts…"), s.name, host, { title: t("what runs for it now - its agent's container, the proxy, a VPN, the browser, Cairn, services, MCP servers - each with its state and the option that names it (sandbox-ai session parts)"), onclick: () => partsCard(main, s) }));
+    // why it ended (sandbox-ai why NAME): by what, its last lines, what to do
+    if (!mcp && ["stopped", "orphaned"].includes(s.state)) actions.append(rowButton(t("Why…"), s.name, host, { title: t("Why the selected start ended: by what, its last lines, what to do - asked on its host (sandbox-ai why)"), onclick: () => whyCard(main, s) }));
+    // its own logs, read only (sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls, logs NAME, approvals history)
+    if (s.state !== "damaged") actions.append(rowButton(t("Logs…"), s.name, host, { title: t("its supervisor log, the launcher log, its MCP calls, blocked egress and file access, the approvals history - read only (sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls)"), onclick: () => logsCard(main, s) }));
+    // its workspaces as they were (sandbox-ai checkpoint): listed, taken now, compared, restored after a preview
+    if (!mcp && s.state !== "damaged") actions.append(iconRowButton("checkpoints", t("Checkpoints…"), s.name, host, { title: t("the workspaces as they were when it started (and later): what changed, put back (sandbox-ai checkpoint)"), onclick: () => checkpointsCard(main, s) }));
+    // its agent's memory and the agents' session files, read only (sandbox-ai session memory|files): while it runs, or
+    // once stopped with its HOME kept
+    if (!mcp && (["running", "paused", "orphaned"].includes(s.state) || (s.state === "stopped" && s.keep))) {
+      actions.append(iconRowButton("memory", t("Memory…"), s.name, host, { title: t("its agent's memory file and auto memory: the live copy while it runs, else what went back to the project's memory store (sandbox-ai session memory)"), onclick: () => inspectCard(main, s, "memory") }),
+        iconRowButton("files", t("Session files…"), s.name, host, { title: t("the agents' own session files in its HOME, one shown as a conversation; the start's folder as one archive (sandbox-ai session files, export)"), onclick: () => inspectCard(main, s, "files") }));
+    }
+    // its storage (sandbox-ai gc --check --home NAME): its HOME by kind, its project's logs and checkpoints, what can
+    // be done with it, each with its saving and command
+    if (!mcp && s.keep && s.state !== "damaged") actions.append(iconRowButton("storage", t("Storage…"), s.name, host, { title: t("its HOME by kind, the logs and checkpoints of its project, its growth, and what can be freed - each with its command (sandbox-ai gc --check --home NAME)"), onclick: () => storageCard(main, host, s.name) }));
+    // the LLM server it works with (--llm NAME[:MODEL]): what that server has loaded and uses now, while it runs
+    if (llm && ["running", "paused"].includes(s.state)) actions.append(rowButton(t("LLM status"), s.name, host, { title: t("what the LLM server {value} has loaded and uses now", { value: llm }), onclick: () => llmStatusCard(main, s) }));
+  };
   // which MCP servers a start reaches (or will at its next start), and whom a server serves
   const mcpNote = [mcp ? ((s.serves || []).length ? t("serves {starts}", { starts: s.serves.join(", ") }) : t("serves no start yet"))
     : (s.mcp || []).length ? `MCP: ${s.mcp.join(", ")}` : "", llm ? `LLM: ${llm}` : "",
@@ -2819,9 +2851,15 @@ function startRow(s, starts, main, all) {
   if (s.pentest === true && ["running", "paused"].includes(s.state)) status.append(" ", el("span", { class: "badge allows-all pentest-mode", title: t(PENTEST_HELP) }, `⚠ ${t("Pentest Mode")}`));
   if (newerImage(s)) status.append(" ", newerImageBadge(s));
   if (startLoad(s).length) status.append(" ", loadBadge(s));
-  return el("tr", { "data-name": s.name, "data-host": host }, hostMarkerCell(host),
+  const row = el("tr", { "data-name": s.name, "data-host": host }, hostMarkerCell(host),
     el("td", { class: "mono start-name" }, el("span", { class: "tree-slot" }), s.name, asks ? " " : null, asks, el("span", { class: "stale-note hint" })), el("td", {}, s.agent || s.kind || ""), status,
     el("td", { class: "mono" }, s.workspace || "", mcpNote ? el("div", { class: "hint" }, mcpNote) : null), el("td", {}, s.home || ""), el("td", {}, (s.started || "").replace("T", " ").replace("Z", "")), actions);
+  if (typeof later === "function") later(row, () => {
+    fill();
+    if (String(row.className || "").split(" ").includes("stale")) for (const control of controlsIn(actions)) control.disabled = true;  // (markRowStale)
+  });
+  else fill();
+  return row;
 }
 
 // Pentest Mode of a running start S (sandbox-ai pentest NAME on|off on its host): on asks once in place (naming it), then
@@ -3959,7 +3997,7 @@ function logsCard(main, s) {
   const card = el("div", { class: "card", id: "logs-card" }, el("h2", {}, t("Logs of {name} on {host}", { name: s.name, host })),
     buttons, el("div", { class: "row" }, el("label", { for: "logs-follow" }, follow, " ", t("Follow"))), notes, view,
     el("button", { onclick: () => dropCard(card) }, t("Close")));
-  let which = null, end = null, timer = null, lines = [];
+  let which = null, end = null, timer = null, lines = [], failedRead = false;
   const draw = () => { view.textContent = lines.join("\n"); if (follow.checked) view.scrollTop = view.scrollHeight; };
   const read = async (fresh) => {
     clearTimeout(timer);
@@ -3968,8 +4006,17 @@ function logsCard(main, s) {
     const path = `/starts/${encodeURIComponent(s.name)}/logs/${asked}` + (!fresh && end !== null ? `/since/${end}` : "");
     let found;
     try { found = await api("GET", hostPath(path, host), undefined, { background: !fresh }); }
-    catch (e) { if (asked === which && card.isConnected) { clear(notes).append(errorNotice(e)); } return; }
+    catch (e) {
+      if (asked === which && card.isConnected) {
+        clear(notes).append(errorNotice(e));
+        failedRead = true;
+        // (Follow goes on: one read that failed - the host did not answer once - stopped it for good, the box ticked)
+        if (!fresh && follow.checked && START_LOG_FOLLOWED.includes(asked)) timer = setTimeout(() => read(false), START_LOG_SECONDS * 1000);
+      }
+      return;
+    }
     if (asked !== which || !card.isConnected) return;
+    if (failedRead) { clear(notes); failedRead = false; }  // (read again: the failure's words go)
     found = found && typeof found === "object" ? found : {};
     if (typeof found.output === "string") { lines = found.output.split("\n"); end = null; notes.textContent = t("Read once: choose it again to read it anew."); draw(); return; }
     const got = (Array.isArray(found.lines) ? found.lines : []).map(String);
@@ -4373,6 +4420,7 @@ function tellOrphans(view, starts, main) {
       const press = (label) => () => {  // its row's own button: asked there as there
         const entry = view.rows.get(startKey(s));
         const named = t("{action} {name} on {host}", { action: label, name: s.name, host });
+        if (entry) fillRow(entry.row);  // (its buttons, if it was not near the view yet)
         const button = entry && [...entry.row.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === named);
         if (button) { if (entry.row.scrollIntoView) entry.row.scrollIntoView({ block: "center" }); button.click(); }
         else toast("warning", t("It is no longer listed: nothing was done."), "");
@@ -4395,19 +4443,49 @@ function tellOrphans(view, starts, main) {
   }
 }
 
+// The buttons of the starts' rows - two dozen each, most with an icon - are made when a row comes near the view: 1500
+// starts were 190k nodes the browser laid out at the first draw, 2.6-2.9 s (performance round 0.2.92, web p2). The
+// first ROWS_FILLED_AT_ONCE rows a listing draws get theirs at once (the view is never drawn without them, and the
+// columns take their widths from them), every other one once it is within ROW_FILL_MARGIN of the view (the page's
+// main, which scrolls), one whose buttons are needed now (an orphan's toast presses its Stop) by fillRow; without
+// IntersectionObserver every row at once.
+const ROWS_FILLED_AT_ONCE = 60, ROW_FILL_MARGIN = "1500px 0px";
+function fillRow(row) {
+  const fill = row && row.fillLater;
+  if (!fill) return;
+  row.fillLater = null;
+  if (startsView.observer) startsView.observer.unobserve(row);
+  fill();
+}
+function rowsFilledLater(view) {
+  let atOnce = ROWS_FILLED_AT_ONCE;
+  return (row, fill) => {
+    if (atOnce > 0 || typeof IntersectionObserver !== "function") { atOnce -= 1; fill(); return; }
+    if (!view.observer) view.observer = new IntersectionObserver((seen) => { for (const e of seen) if (e.isIntersecting) fillRow(e.target); }, { root: view.main, rootMargin: ROW_FILL_MARGIN });
+    row.fillLater = fill;
+    view.observer.observe(row);
+  };
+}
+// A row taken out of the table: no longer watched (its buttons never made).
+function dropRow(view, row) {
+  if (row.fillLater && view.observer) view.observer.unobserve(row);
+  row.fillLater = null;
+}
+
 function updateStartRows(view, starts, main, stale) {
   const keys = new Set(starts.map(startKey));
   for (const [key, entry] of view.rows) {
     if (keys.has(key)) continue;
     if (stale(entry.start.host)) markRowStale(view, entry);
-    else { entry.row.remove(); view.rows.delete(key); }
+    else { dropRow(view, entry.row); entry.row.remove(); view.rows.delete(key); }
   }
+  const later = rowsFilledLater(view);
   for (const s of starts) {
     const signature = startSignature(s, starts);
     const entry = view.rows.get(startKey(s));
     if (entry && entry.signature === signature && !entry.stale) continue;
-    const row = startRow(s, starts, main, view.host === "all");
-    if (entry) entry.row.replaceWith(row); else view.body.append(row);
+    const row = startRow(s, starts, main, view.host === "all", later);
+    if (entry) { dropRow(view, entry.row); entry.row.replaceWith(row); } else view.body.append(row);
     view.rows.set(startKey(s), { signature, row, start: s, stale: false });
   }
   layoutStarts(view, main, [...starts.map(s => view.rows.get(startKey(s))), ...[...view.rows.values()].filter(e => e.stale)]);
@@ -4538,14 +4616,23 @@ function foldButton(key, onToggle) {
   return el("button", { class: "small fold", onclick: () => { setOpen(key, !isOpen(key)); onToggle(); } });
 }
 
+// A fold that says the same as it does already is left as it is: every poll laid the table out anew, and 1100 fold
+// buttons drawn again each time (1500 starts) made the browser lay out the whole table again - 70-85 ms of every
+// 5-second poll (performance round 0.2.92, web).
 function showFold(button, open, label, count) {
+  button.disabled = false;
+  const shown = `${open ? 1 : 0}\n${label}\n${count || ""}`;
+  if (button.foldShown === shown) return;
+  button.foldShown = shown;
   button.setAttribute("aria-expanded", open ? "true" : "false");
   button.setAttribute("aria-label", label);
   button.setAttribute("title", label);
-  button.disabled = false;
   clear(button).append(el("span", { "aria-hidden": "true" }, open ? "▾" : "▸"));
   if (count) button.append(` ${count}`);
 }
+
+// NODE's text set only where it changes (the same text set again is a change of the page for the browser).
+function keepText(node, text) { if (node.textContent !== text) node.textContent = text; }
 
 // How a host answers, for its header: answering (as of the last listing), or not, with when it was last seen.
 function hostAnswerText(view, host) {
@@ -4581,11 +4668,12 @@ function hostHeader(view, host, starts, main) {
   const open = isOpen(hostOpenKey(host));
   const answer = hostAnswerText(view, host);
   showFold(group.fold, open, open ? t("Collapse the starts of {host}", { host }) : t("Expand the starts of {host}", { host }));
-  group.where.textContent = hostWhere(host);
-  group.counts.textContent = hostCountText(starts);
-  group.answer.textContent = answer.text;
-  group.answer.className = ANSWER_CLASS[answer.kind];
-  if (answer.error) group.answer.setAttribute("title", String(answer.error)); else group.answer.removeAttribute("title");
+  keepText(group.where, hostWhere(host));
+  keepText(group.counts, hostCountText(starts));
+  keepText(group.answer, answer.text);
+  if (group.answer.className !== ANSWER_CLASS[answer.kind]) group.answer.className = ANSWER_CLASS[answer.kind];
+  if (!answer.error) group.answer.removeAttribute("title");
+  else if (group.answer.getAttribute("title") !== String(answer.error)) group.answer.setAttribute("title", String(answer.error));
   return group.row;
 }
 
@@ -4804,6 +4892,8 @@ pages.starts = async (main) => {
   try { found = await api("GET", startsPath(host)); } catch (e) { found = e; }
   if (state.page !== "starts" || state.startsHost !== host || !live()) return;
   const view = startsView;
+  if (view.observer) view.observer.disconnect();  // (the rows of the last visit: never filled now)
+  view.observer = null;
   view.main = main; view.host = host; view.rows = new Map(); view.loading = false; view.again = false; view.seen = {};
   view.groups = new Map(); view.notes = new Map(); view.order = []; view.errors = {}; view.cardRows = [];
   view.slot = el("div", { class: "card-slot" });
@@ -6725,15 +6815,29 @@ function resourcesCard(main, s, suggested) {
   const kitGone = el("input", { id: "kits-live-remove", placeholder: t("a skill, command, subagent or kit; or NAME@MARKETPLACE"), autocomplete: "off", spellcheck: "false" });
   const kitGoneActions = el("div", { class: "row" });
   const restartInside = () => {
-    const holder = el("div", { class: "row" });
-    const again = el("button", { class: "primary", onclick: () => confirmIn(holder, t("Start the agent of {name} on {host} again, inside its sandbox? What it does now ends; its conversation continues, the sandbox, its network and MCP servers stay.", { name, host }), t("Yes, start it again"), async () => {
+    const row = el("div", { class: "row" }), said = el("div"), holder = el("div", {}, row, said);
+    // (refused for the agent settings changed in the workspace since its start - files it runs or reads at a start,
+    // maybe planted by the agent: named here, and started again with them only on the human's word; it was "started
+    // again" while nothing was - review 092 web r2, F3)
+    // (accept: true, or the refusal's digest of the files shown - only those are accepted: security review 092 r3)
+    const restartIt = async (accept) => {
       try {
-        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/agent-restart`, host), { confirm: true });
+        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/agent-restart`, host), Object.assign({ confirm: true }, accept ? { accept_workspace_changes: true } : {}, typeof accept === "string" ? { changes_digest: accept } : {}));
+        if (r && r.ok === false && r.code === "workspace-changes") {
+          const changed = (Array.isArray(r.changes) ? r.changes : []).filter(c => c && typeof c === "object").map(c => `${String(c.path || "")} (${String(c.change || "")})`);
+          const choice = el("div", { class: "row" });
+          const go = el("button", { class: "danger", onclick: () => confirmIn(choice, t("Start the agent of {name} on {host} again with these changed files? It runs or reads them at its start.", { name, host }), t("Yes, start it again with them"), () => restartIt(typeof r.digest === "string" ? r.digest : true), { trigger: go }) }, t("Start it again with these changes…"));
+          choice.append(go);
+          clear(said).append(el("div", {}, notice(t("Not started again: files its agent runs or reads at a start changed in the workspace since its start. Look at them first (Workspace review, or the files)."), "error"),
+            el("ul", {}, ...changed.map(line => el("li", { class: "mono" }, line))), choice));
+          return;
+        }
         toast("success", t("The agent of {name} on {host} started again", { name, host }), (r && r.message) || "");
         holder.hidden = true;
       } catch (e) { failed(t("Could not start the agent of {name} on {host} again", { name, host }))(e); }
-    }, { kind: "primary", trigger: again }) }, t("Start the agent again (the conversation goes on)"));
-    holder.append(again);
+    };
+    const again = el("button", { class: "primary", onclick: () => confirmIn(row, t("Start the agent of {name} on {host} again, inside its sandbox? What it does now ends; its conversation continues, the sandbox, its network and MCP servers stay.", { name, host }), t("Yes, start it again"), () => restartIt(false), { kind: "primary", trigger: again }) }, t("Start the agent again (the conversation goes on)"));
+    row.append(again);
     return holder;
   };
   const kitShow = (r) => {
@@ -7336,6 +7440,9 @@ function resourcesCard(main, s, suggested) {
   const swap = limit("lim-swap", t("{examples} or none", { examples: "2g, 0" }));
   swap.title = t("The swap it may use beside its memory. Left as it is, a new memory limit brings as much swap, unless it has a swap of its own.");
   const fields = [["memory", memory], ["swap", swap], ["cpus", cpus], ["pids", pids]];
+  // kept for its later starts too (limits --keep, 0.2.92): checked by default, only where it has a kept start
+  const limKeep = el("input", { type: "checkbox", id: "lim-keep", checked: true });
+  const limKeepLabel = el("label", { for: "lim-keep", title: t("Its next start, restart and resume get these limits too (sandbox-ai limits --keep)") }, limKeep, " ", t("Keep for later starts"));
   const limitsNow = el("p", { class: "hint", id: "limits-now" }, t("Reading the current limits…"));
   const limActions = el("div", { class: "row" });
   let loaded = null, current = null;
@@ -7347,6 +7454,9 @@ function resourcesCard(main, s, suggested) {
     const number = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
     const mem = number(f.memory), high = number(f.memory_high), cpu = number(f.cpus), pid = number(f.pids);
     const sw = number(f.swap), swUsed = number(f.swap_used), hasSwap = "swap" in f;
+    limKeep.disabled = f.keep !== true;  // (no kept start, or an older sandbox-ai there: nothing to keep them in)
+    limKeep.checked = f.keep === true;
+    limKeepLabel.title = f.keep === true ? t("Its next start, restart and resume get these limits too (sandbox-ai limits --keep)") : t("It has no kept start to keep them in (a task, or started with --no-keep), or its sandbox-ai is older");
     current = { memory: mem, swap: sw, cpus: cpu, pids: pid };
     loaded = { memory: mem === null ? "none" : exactSize(mem), swap: !hasSwap ? "" : sw === null ? "none" : sw === 0 ? "0" : exactSize(sw), cpus: cpu === null ? "none" : String(cpu), pids: pid === null ? "none" : String(Math.round(pid)) };
     for (const [key, input] of fields) input.value = loaded[key];
@@ -7376,9 +7486,10 @@ function resourcesCard(main, s, suggested) {
       if (value && (!loaded || value !== loaded[key])) body[key] = value;
     }
     if (!Object.keys(body).length) { toast("warning", t("Nothing to change"), t("Change a memory or swap size, CPUs or processes (none: no limit).")); return; }
-    const removed = Object.keys(body).filter(key => body[key] === "none");
+    if (limKeep.checked && !limKeep.disabled) body.keep = true;
+    const removed = Object.keys(body).filter(key => key !== "keep" && body[key] === "none");
     // above the current limit (none now: any number is lower); the current ones unknown: asked all the same
-    const raised = Object.keys(body).filter(key => body[key] !== "none" && (!current || (current[key] !== null && limitNumber(key, body[key]) > current[key])));
+    const raised = Object.keys(body).filter(key => key !== "keep" && body[key] !== "none" && (!current || (current[key] !== null && limitNumber(key, body[key]) > current[key])));
     const names = (keys) => keys.map(k => t(LIMIT_NAMES[k])).join(t(" and "));
     if (!removed.length && !raised.length) { busy(event.target, () => sendLimits(body)); return; }
     const text = removed.length ? t("Take away these limits of {where}: {limits}? The agent can then use as much of that host as it gets (a strict security mode keeps its cap).", { limits: names(removed), where })
@@ -7616,6 +7727,7 @@ function resourcesCard(main, s, suggested) {
       el("label", { for: "lim-swap" }, t("Swap")), swap,
       el("label", { for: "lim-cpus" }, "CPUs"), cpus,
       el("label", { for: "lim-pids" }, t("Processes")), pids,
+      el("span"), limKeepLabel,
       el("span"), limActions),
     el("div", { class: "row" }, el("button", { onclick: () => dropCard(card) }, t("Close"))));
   openCard(main, card, s);
@@ -11192,6 +11304,27 @@ function monitorGauges(row, hostData) {
 }
 
 // the charts of a run (or the host: HOST true) over SPAN, from POINTS
+// Why a run's disk IO or network is not measured (`top`'s "unmeasured": monitor.py's texts), in words; another text
+// (a newer sandbox-ai on a host) as it came. What nobody measured is never shown as 0 bytes.
+const MONITOR_UNMEASURED = {
+  "not measured: no io controller for the run's cgroup (systemd: Delegate=io for user@.service) and its processes' /proc/PID/io cannot be read":
+    () => t("Not measured: this host gives the run's cgroup no io controller (systemd: Delegate=io for user@.service) and its processes cannot be read."),
+  "not measured: its processes' /proc/PID/io cannot be read": () => t("Not measured: its processes cannot be read."),
+  "not measured: the run has no network namespace of its own (its traffic is the host's)":
+    () => t("Not measured: the run has no network of its own (its traffic is the host's)."),
+  "not measured: podman stats gives no network figures for this run's containers":
+    () => t("Not measured: podman stats gives no network figures for this run."),
+};
+function monitorUnmeasured(row, key) {
+  const why = row && row.unmeasured && typeof row.unmeasured[key] === "string" ? row.unmeasured[key] : "";
+  return !why ? "" : Object.prototype.hasOwnProperty.call(MONITOR_UNMEASURED, why) ? MONITOR_UNMEASURED[why]() : why;
+}
+function monitorRateCell(row, m, first, second, key) {
+  const why = monitorNumber(m[first]) === null ? monitorUnmeasured(row, key) : "";
+  return el("td", { class: "num", ...(why ? { title: why } : {}) },
+    monitorNumber(m[first]) !== null ? `${rateText(m[first])} / ${rateText(m[second])}` : why ? t("not measured") : "-");
+}
+
 function monitorCharts(name, points, span, windowLabel, host) {
   // (a host's charts without samples of disk, network or processes: an older sandbox-ai there only when it recorded
   // others - never on this machine, never for a window without any; dead-end R09)
@@ -11368,9 +11501,11 @@ function monitorWarningRow(main, host, row, w, refresh) {
   const actions = el("td", { class: "actions" });
   const argv = Array.isArray(w.argv) ? w.argv : [];
   if (row && argv[0] === "limits" && ["--memory", "--cpus", "--pids", "--swap"].includes(argv[2]) && argv[3]) {
-    const key = argv[2].slice(2), value = String(argv[3]);
-    const raise = el("button", { onclick: () => confirmIn(actions, t("Raise {option} of {name} on {host} to {value} for the rest of its run? It may then use more of that host.", { option: argv[2], name, host, value }), t("Yes, raise it"), async () => {
-      try { const r = await api("POST", hostPath(`/limits/${encodeURIComponent(row.run)}`, host), { [key]: value, confirm: true }); toast("success", t("Limits of {where}", { where: name }), (r && r.output) || ""); refresh(); }
+    const key = argv[2].slice(2), value = String(argv[3]), keep = argv[4] === "--keep";  // (--keep: its later starts too)
+    const question = keep ? t("Raise {option} of {name} on {host} to {value} for the rest of its run and its later starts? It may then use more of that host.", { option: argv[2], name, host, value })
+      : t("Raise {option} of {name} on {host} to {value} for the rest of its run? It may then use more of that host.", { option: argv[2], name, host, value });
+    const raise = el("button", { onclick: () => confirmIn(actions, question, t("Yes, raise it"), async () => {
+      try { const r = await api("POST", hostPath(`/limits/${encodeURIComponent(row.run)}`, host), Object.assign({ [key]: value, confirm: true }, keep ? { keep: true } : {})); toast("success", t("Limits of {where}", { where: name }), (r && r.output) || ""); refresh(); }
       catch (e) { failed(t("Could not change the limits of {where}", { where: name }))(e); }
     }, { trigger: raise }) }, t("Raise to {value}", { value }));
     actions.append(raise);
@@ -11512,8 +11647,8 @@ pages.monitor = async (main) => {
           el("td", {}, choose), el("td", {}, row.agent || ""),
           el("td", { class: "num" }, cpu, cellSpark(row.spark, 1, m.cpu_lim, t("CPU trend of {name}", { name: row.name || row.run }))),
           el("td", { class: "num" }, memory, cellSpark(row.spark, 2, m.mem_lim, t("Memory trend of {name}", { name: row.name || row.run }))),
-          el("td", { class: "num" }, monitorNumber(m.rd) !== null ? `${rateText(m.rd)} / ${rateText(m.wr)}` : "-"),
-          el("td", { class: "num" }, monitorNumber(m.rx) !== null ? `${rateText(m.rx)} / ${rateText(m.tx)}` : "-"),
+          monitorRateCell(row, m, "rd", "wr", "io"),
+          monitorRateCell(row, m, "rx", "tx", "net"),
           el("td", { class: "num" }, monitorNumber(m.pids) !== null ? String(m.pids) : "-"),
           el("td", {}, trendSvg(row.spark, 120, 26, t("Trend of {name}", { name: row.name || row.run }))),
           el("td", { class: (row.warnings || []).some(w => w.level === "error") ? "status-bad" : "status-warn" }, (row.warnings || []).map(w => monitorTitle(w.kind)).join(", ")),
@@ -12899,19 +13034,43 @@ function fromHereButton(name, output, sudo) {
     }) }, t("Update from this machine's copy…"));
 }
 
+// What hosts update adds to the refusal of an older release ("fix": "downgrade"): the option that installs it anyway,
+// a line to copy - the page asks instead (Install the older release…; review 092 web r2, F8, as the app's Hosts page).
+const DOWNGRADE_HINT = /;? *sandbox-ai hosts update \S+(?: --version \S+)? --allow-downgrade installs it anyway\.?$/;
+function downgradeWords(name, error) {
+  let text = String(error || "").trim();
+  if (text.startsWith(`${name}: `)) text = text.slice(name.length + 2);
+  return text.replace(DOWNGRADE_HINT, "").replace(/[ ;.]+$/, "") || t("an older release than the installed one");
+}
+
+// HOST's update again with --allow-downgrade, asked first (Cancel the focus): the older release it refused.
+function downgradeButton(name, output, sudo, version, installation, again) {
+  const button = el("button", { class: "danger", onclick: () => confirmIn(button.parentNode, t("Install that older release on {host} anyway? Only when you know why the newer one is not offered.", { host: name }), t("Yes, install the older release"), async () => {
+    try {
+      const done = await updateHost(name, output, sudo, version, false, installation, again, undefined, true);
+      if (done && !(done.error && !done.after) && typeof again === "function") await again();
+    } catch (e) { output.append(errorNotice(e, t("Could not update {host}", { host: name }))); }
+  }, { trigger: button }) }, t("Install the older release…"));
+  return button;
+}
+
 // One host's update: its own signed sandbox-ai update; a sudo that wants a password is asked in a terminal tab.
-async function updateHost(name, output, sudo, version, fromHere, installation, again, fix) {
-  const body = Object.assign(sudo === undefined ? {} : { sudo }, version ? { version } : {}, fromHere ? { from_here: true, confirm: true } : {}, installation ? { installation } : {}, fix ? { fix, confirm: true } : {});
+// DOWNGRADE: an older release than the installed one is taken too (chosen after the host refused it).
+async function updateHost(name, output, sudo, version, fromHere, installation, again, fix, downgrade) {
+  const body = Object.assign(sudo === undefined ? {} : { sudo }, version ? { version } : {}, fromHere ? { from_here: true, confirm: true } : {}, installation ? { installation } : {}, fix ? { fix, confirm: true } : {}, downgrade && !fromHere ? { allow_downgrade: true, confirm: true } : {});
   const r = await api("POST", `/api/hosts/${encodeURIComponent(name)}/update`, body);
   output.append(...keyNotices(r));
   const which = r.installation && ["user", "system"].includes(r.installation.kind) ? ` (${t("{kind} installation", { kind: kindText(r.installation.kind) })})` : "";
   if (r.changed) output.append(notice(`${name}: ${r.before || "?"} → ${r.after}${r.sudo ? " (sudo)" : ""}${which}`, "ok"));
   else if (r.error && !r.after) {
-    say(t("{host}: not updated: {error}", { host: name, error: r.error }));
-    output.append(el("div", { class: "notice error" }, t("{host}: not updated: {error}", { host: name, error: r.error }),
+    const older = r.fix === "downgrade" && !fromHere && !downgrade;
+    const error = older ? downgradeWords(name, r.error) : r.error;
+    say(t("{host}: not updated: {error}", { host: name, error }));
+    output.append(el("div", { class: "notice error" }, t("{host}: not updated: {error}", { host: name, error }),
+      older ? downgradeButton(name, output, sudo, version, installation, again) : null,
       r.needs_password ? el("button", { onclick: () => openTerminal(fromHere
         ? Object.assign({ host: name, kind: "install" }, installQuery(Object.assign({ mode: r.mode || "user", prefix: r.prefix, source: "here" }, r.mode === "system" ? { sudo: true } : {})))
-        : Object.assign({ host: name, kind: "update" }, installation ? { installation } : {}), t("update {host}", { host: name }),
+        : Object.assign({ host: name, kind: "update" }, installation ? { installation } : {}, version ? { version } : {}, downgrade ? { allow_downgrade: "1" } : {}), t("update {host}", { host: name }),
         // (once its terminal ended, what needed the newer version goes on by itself: AGAIN - W15)
         () => { if (typeof again === "function") again(); }) }, t("Update in a terminal (sudo asks there)")) : null,
       r.needs_sudo ? el("button", { onclick: (ev) => busy(ev.target, () => updateHost(name, output, true, "", fromHere, installation, again)
@@ -13289,13 +13448,25 @@ pages.hosts = async (main) => {
     clear(output);
     progress.hidden = false; progress.value = 0;
     let updated = 0, failedCount = 0;
+    const older = [];  // (hosts whose own update refused an older release: asked once at the end, F8)
     for (const h of remote) {
       output.append(notice(t("Updating {host} ({number} of {count})…", { host: h.name, number: progress.value + 1, count: remote.length })));
-      try { const r = await updateHost(h.name, output); if (r.changed) updated++; else if (r.error && !r.after) failedCount++; }
+      try { const r = await updateHost(h.name, output); if (r.changed) updated++; else if (r.error && !r.after) { failedCount++; if (r.fix === "downgrade") older.push(h.name); } }
       catch (e) { failedCount++; output.append(errorNotice(e, h.name)); }  // (with its fix: r9)
       progress.value += 1;
     }
     output.append(notice(t("{count} hosts: {updated} updated, {current} up to date, {failed} not updated", { count: remote.length, updated, current: remote.length - updated - failedCount, failed: failedCount }), failedCount ? "warn" : "ok"));
+    if (older.length > 1) {
+      const row = el("div", { class: "row" });
+      const all = el("button", { class: "danger", onclick: () => confirmIn(row, t("Install the older release on {hosts} anyway? Only when you know why the newer one is not offered.", { hosts: older.join(", ") }), t("Yes, install the older release"), async () => {
+        for (const name of older) {
+          try { await updateHost(name, output, undefined, "", false, undefined, undefined, undefined, true); } catch (e) { output.append(errorNotice(e, name)); }
+        }
+        loadVersions(false);
+      }, { trigger: all }) }, t("Install the older release on all of them…"));
+      row.append(all);
+      output.append(row);
+    }
     progress.hidden = true;
     loadVersions(false);
   }) }, t("Update all"));
@@ -14248,14 +14419,16 @@ pages.mcp = async (main) => {
   clear(main).append(el("h1", {}, t("MCP servers on {host}", { host })), el("p", { class: "hint" }, t("Each runs in a sandbox of its own; an agent reaches it with {option}.", { option: "--mcp NAME" })));
   const servers = (Array.isArray(list) ? list : []).filter(x => x && typeof x.name === "string");
   const startBox = el("div");
-  const startForm = (server) => {
+  // (a server hosted on the internet or reached at its endpoint runs no container here: no backend, no VPN in front
+  // of it - mcp start refused the VPN with "runs under Bubblewrap only"; review 092 web r2, F7)
+  const startForm = (server, contained = true) => {
     const backend = el("select", { id: "mcp-backend" }, el("option", { value: "" }, t("as defined")), ["podman", "bwrap"].map(b => el("option", { value: b }, b)));
     const vpn = offerNames(el("input", { id: "mcp-vpn", class: "mono", placeholder: "home" }), "vpn", host);
     const forStart = el("input", { id: "mcp-for", class: "mono", placeholder: t("a start's name (optional)") });
     const restart = el("input", { id: "mcp-restart", type: "checkbox" });
     const row = el("div", { class: "row" });
     const go = (event) => {
-      const body = { backend: backend.value, vpn: vpn.value.trim(), for: forStart.value.trim(), restart: restart.checked };
+      const body = { backend: contained ? backend.value : "", vpn: contained ? vpn.value.trim() : "", for: forStart.value.trim(), restart: restart.checked };
       const send = async (confirm) => {
         if (confirm && body.restart) {  // that start is restarted: what its run released for the run is asked about first
           const released = await askAgain(main, { name: body.for, host }, null, true, "mcp");
@@ -14274,7 +14447,7 @@ pages.mcp = async (main) => {
     };
     row.append(el("button", { class: "primary", onclick: go }, t("Start")), el("button", { onclick: () => clear(startBox) }, t("Close")));
     clear(startBox).append(el("div", { class: "card" }, el("h2", {}, t("Start {name} on {host}", { name: server, host })), el("div", { class: "form" },
-      el("label", { for: "mcp-backend" }, t("Backend")), backend, el("label", { for: "mcp-vpn" }, t("VPN profile")), vpn,
+      ...(contained ? [el("label", { for: "mcp-backend" }, t("Backend")), backend, el("label", { for: "mcp-vpn" }, t("VPN profile")), vpn] : []),
       el("label", { for: "mcp-for" }, t("For the start")), forStart, el("label", { for: "mcp-restart" }, t("Restart that start now")), restart, el("span"), row)));
   };
   // Check / Check all (sandbox-ai mcp check): each server started as a start would, asked for its tools, stopped
@@ -14310,7 +14483,7 @@ pages.mcp = async (main) => {
     }, { trigger: stop }) });
     const check = rowButton(t("Check"), x.name, host, { onclick: () => runCheck(check, [x.name]) });
     checkButtons[x.name] = check;
-    actions.append(rowButton(t("Start…"), x.name, host, { onclick: () => startForm(x.name) }), stop, check);
+    actions.append(rowButton(t("Start…"), x.name, host, { onclick: () => startForm(x.name, x.kind !== "remote" && !x.endpoint) }), stop, check);
     // Remove… (sandbox-ai mcp remove): a server of that host's mcp.json taken out again - its instances stop, the
     // starts that use it go without it (dead-end round R01: there was no way but editing the file). Built in and a
     // team's board are not in mcp.json.

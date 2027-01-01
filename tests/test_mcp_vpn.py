@@ -315,7 +315,8 @@ def test_every_way_up_every_server_every_vpn(kind, source, vpn_kind, path, monke
         connection = bridge[bridge.index("--") + 1:]
         # Each connection under the watch (mcp.py --internal-watch DIR INSTANCE TMP MEMORY PIDS --), outside the
         # guard: what ends its processes is recorded, its network is the plan's alone.
-        assert connection[2:6] == [str(SANDBOX / "runcached.py"), str(SANDBOX / "mcp.py"), "--internal-watch",
+        assert connection[2:6] == [str(SANDBOX / "runcached.py"), str(SANDBOX / "mcp_06_watch_log_reader.py"),
+                                   "--internal-watch",
                                    str(m.state_dir(instance))], connection  # (from its cached bytecode)
         assert connection[6] == instance and connection[10] == "--", connection
         connection = connection[11:]
@@ -434,7 +435,10 @@ def test_only_server_network_names_a_network_or_a_vpn_for_a_server():
             # offline_released: `mcp set NAME --network targets` for mcp allow of an offline server, R30)
             assert where in ("cli", "parser", "switch_fixes", "offline_released"), (where, node.lineno)
         if isinstance(node, (ast.List, ast.Tuple)) and any(strings(e) == "--vpn" for e in node.elts) \
-                and not (node.elts and strings(node.elts[0]) == "sandbox-ai"):  # (a fix's command: no run line)
+                and not (node.elts and strings(node.elts[0]) == "sandbox-ai") \
+                and not (where is None and [strings(e) for e in node.elts] == ["vpn", "--vpn"]):
+            # (a fix's command: no run line; ENDPOINT_UNUSED's ("vpn", "--vpn"): the flag `mcp set` refuses for an
+            # endpoint server, no run line either - mcp r1)
             assert where in ("server_network", "checked_plan"), (where, node.lineno)
 
 

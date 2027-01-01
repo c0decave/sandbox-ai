@@ -694,6 +694,100 @@ class ClaudeConnectors:
 # a canary token and on the DNS blocklists (telemetry stays off: refused, said), each forwarded one logged (dns.jsonl).
 DNS_TCP_CONNECTIONS = 32   # clients served at once
 DNS_TCP_IDLE = 30.0        # seconds a client's or a nameserver's connection may be silent
+# {port: attribution}: the TCP front's own UDP sockets that ask the UDP stub now, each with who asked over TCP (its
+# client's process). The stub names that process, not the supervisor that holds the socket (review 0.2.92 network r1:
+# every lookup over TCP - dig +tcp, a truncated answer's retry - was recorded, asked about and its canary alarm raised
+# as the supervisor's own). Only the supervisor binds these ports (127.0.0.1, without SO_REUSEPORT): nobody else's
+# datagram comes from one while it is listed.
+DNS_TCP_ASKERS = {}
+DNS_TCP_ASKERS_LOCK = threading.Lock()
+
+
+class DnsRelayedWho:
+    """WHO (an Attribution) as the UDP stub asks it: a datagram from one of the TCP front's sockets (DNS_TCP_ASKERS) is
+    the TCP client's, whose process the front looked up."""
+
+    def __init__(self, who):
+        self.who = who
+
+    def lookup(self, protocol, address, port):
+        if protocol == "udp" and str(address) == "127.0.0.1":
+            with DNS_TCP_ASKERS_LOCK:
+                relayed = DNS_TCP_ASKERS.get(int(port))
+            if relayed is not None:
+                return relayed
+        return self.who.lookup(protocol, address, port)
+
+    def __getattr__(self, name):
+        return getattr(self.who, name)
+
+
+DNS_NAME_HOPS = 16  # compression pointers one name of a query may follow (a loop of them ends there)
+DNS_QUESTIONS_READ = 4096  # questions of a query the mode open forwards as it came that are read (all: 5+ bytes each)
+
+
+def dns_wire_name(packet, pos, hops=DNS_NAME_HOPS):
+    """(labels, position after the name at POS of the DNS PACKET, whole): its labels as text, compression pointers
+    followed (at most HOPS: a loop ends) - as a nameserver reads the name; WHOLE False where the name cannot be read to
+    its end (cut, a label of no kind, too many pointers - a loop): LABELS are then those read before its first pointer."""
+    labels, end, jumps, before = [], None, 0, None
+    while pos < len(packet):
+        size = packet[pos]
+        if size == 0:
+            return labels, (end if end is not None else pos + 1), True
+        if size & 0xC0 == 0xC0:
+            if pos + 1 >= len(packet) or jumps >= hops:
+                break
+            end, before = (pos + 2, len(labels)) if end is None else (end, before)
+            pos, jumps = ((size & 0x3F) << 8) | packet[pos + 1], jumps + 1
+            continue
+        if size & 0xC0:
+            break
+        labels.append(packet[pos + 1:pos + 1 + size].decode("ascii", "replace"))
+        pos += 1 + size
+    return labels[:before] if before is not None else labels, (end if end is not None else len(packet)), False
+
+
+# The UDP size a query over TCP asks the nameservers for through the UDP stub: what they answer over UDP unfragmented
+# (DNS flag day 2020; forward_dns reads 4096). A larger answer still needs TCP to the nameserver, which the stub has not.
+DNS_TCP_EDNS = 1232
+
+
+def dns_edns_widened(query, size=DNS_TCP_EDNS):
+    """(QUERY with an EDNS UDP size of SIZE at least, added): what the TCP front asks the UDP stub, which asks the
+    nameservers over UDP with the query's own size - a truncated answer's retry over TCP then got the same truncated
+    answer (glibc sends no EDNS at all: 512 bytes). ADDED: QUERY had no OPT record, one was put in (dns_edns_stripped
+    takes it out of the answer again). A larger size and the OPT record's flags (DO) are kept; a query the stub does
+    not take as it is (dns_query_fault) goes as it came."""
+    if dns_query_fault(query):
+        return query, False
+    end = dns_name_end(query, 12) + 4
+    if struct.unpack("!H", query[10:12])[0]:  # (the one OPT record right after the question: dns_query_fault)
+        current = struct.unpack("!H", query[end + 3:end + 5])[0]
+        return (query, False) if current >= size else \
+            (query[:end + 3] + struct.pack("!H", size) + query[end + 5:], False)
+    return query[:10] + struct.pack("!H", 1) + query[12:] + b"\0" + struct.pack("!HHIH", 41, size, 0, 0), True
+
+
+def dns_edns_stripped(answer):
+    """ANSWER without the EDNS OPT record of its additional section (for a client that sent none: dns_edns_widened);
+    as it is where it holds none or cannot be read."""
+    try:
+        qdcount, ancount, nscount, arcount = struct.unpack("!HHHH", answer[4:12])
+        pos = 12
+        for _ in range(qdcount):
+            pos = dns_name_end(answer, pos) + 4
+        for index in range(ancount + nscount + arcount):
+            start, pos = pos, dns_name_end(answer, pos)
+            kind, _, _, length = struct.unpack("!HHIH", answer[pos:pos + 10])
+            pos += 10 + length
+            if pos > len(answer):
+                break
+            if index >= ancount + nscount and kind == 41:
+                return answer[:10] + struct.pack("!H", arcount - 1) + answer[12:start] + answer[pos:]
+    except (IndexError, ValueError, struct.error):
+        pass
+    return answer
 
 
 def dns_tcp_read(sock):
@@ -729,8 +823,9 @@ def dns_tcp_front(port=53, stop=None, forward=None, opened=None, canaries=None, 
     slots = threading.BoundedSemaphore(DNS_TCP_CONNECTIONS)
 
     def refused_names(query, found):
-        """Why QUERY is not forwarded in the mode open (a canary token the run keeps, a name on a blocklist), else None."""
-        for name in dns_query_names(query):
+        """Why QUERY is not forwarded in the mode open (a canary token the run keeps, a name on a blocklist), else None.
+        Every question is read (DNS_QUESTIONS_READ), compression pointers followed (dns_query_names)."""
+        for name in dns_query_names(query, limit=DNS_QUESTIONS_READ):
             if canaries is not None and canaries.lookup(name, found):
                 return "a canary token"
             listed = blocklists.find(name) if blocklists else None
@@ -738,14 +833,26 @@ def dns_tcp_front(port=53, stop=None, forward=None, opened=None, canaries=None, 
                 return blocklists.reason(listed)
         return None
 
-    def via_udp(query):
+    def via_udp(query, found):
+        """The UDP stub's answer to QUERY, asked from a socket listed with FOUND (who asked over TCP: DNS_TCP_ASKERS)."""
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
             client.settimeout(DNS_TCP_IDLE)
-            client.sendto(query, ("127.0.0.1", ask_port or port))
-            while True:
-                answer = client.recv(65535)
-                if answer[:2] == query[:2]:
-                    return answer
+            client.bind(("127.0.0.1", 0))
+            mine = client.getsockname()[1]
+            with DNS_TCP_ASKERS_LOCK:
+                DNS_TCP_ASKERS[mine] = found
+            try:
+                # (asked with a UDP size of 1232 at least: the client's own would bring back the truncated answer it
+                # retries)
+                asked, added = dns_edns_widened(query)
+                client.sendto(asked, ("127.0.0.1", ask_port or port))
+                while True:
+                    answer = client.recv(65535)
+                    if answer[:2] == query[:2]:
+                        return dns_edns_stripped(answer) if added else answer
+            finally:
+                with DNS_TCP_ASKERS_LOCK:
+                    DNS_TCP_ASKERS.pop(mine, None)
 
     def serve(client, peer):
         upstream, lock, server = None, threading.Lock(), None
@@ -758,7 +865,7 @@ def dns_tcp_front(port=53, stop=None, forward=None, opened=None, canaries=None, 
                     return
                 servers = forward() if forward is not None and opened is not None and opened() else []
                 if not servers:
-                    dns_tcp_send(client, via_udp(query), lock)
+                    dns_tcp_send(client, via_udp(query, found), lock)
                     continue
                 why = refused_names(query, found)
                 names = dns_query_names(query)

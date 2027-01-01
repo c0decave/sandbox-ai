@@ -36,6 +36,8 @@ from .widgets import (
 )
 
 LOCAL = "local"  # the host of this machine's own secrets (sandbox-ai hosts' name for it)
+# `net show RUN` of a run that ended between the list and the look (Given to sandboxes: left out, nothing to say)
+ENDED_MEANWHILE = re.compile(r"no start named \S+; nothing runs|nothing named \S+ runs|has ended|not running")
 GIT_URL_EXAMPLE, GIT_USER_DEFAULT = "https://git.example.org", "x-access-token"  # the same in every language
 GIVE_KEY, GIVE_LOGIN = "secrets give", "git-logins give"  # the commands a host's older sandbox-ai may not know
 # The overview's kinds, in the order of the tabs.
@@ -2750,6 +2752,7 @@ class GivenBox(CredentialTab):
         self.revoke_button.clicked.connect(lambda _=False: self.revoke())
         self.refresh_button.clicked.connect(lambda _=False: self.refresh())
         self.add_buttons(self.revoke_button, self.refresh_button)
+        self.message.notice_once = True  # (a run not read is said in the error colour, until the next message)
         delete_key(self.list, self.revoke)
 
     def set_host(self, host):
@@ -2765,13 +2768,18 @@ class GivenBox(CredentialTab):
 
         def read():
             runs = running_on(host, give_targets(self.sai, host)(), None)
-            rows = []
+            rows, failed = [], []
             for run in runs:
-                status, out, _err = self.sai.host_run(host, "net", "show", run.run, "--json", timeout=60)
+                status, out, err = self.sai.host_run(host, "net", "show", run.run, "--json", timeout=60)
                 try:
                     shown = json.loads(out) if status == 0 else {}
                 except (ValueError, RecursionError):
                     shown = {}
+                said = printable_text((err or "").strip() or (out or "").strip()).replace("sandbox-ai net: ", "")
+                if (status != 0 or not isinstance(shown, dict)) and not ENDED_MEANWHILE.search(said):
+                    # (its givings not read: said - the tab read as if it had been given nothing, or a key taken back)
+                    failed.append(tr("Not read for {name}: {error}", name=run_label(run), error=said_fix.ending(
+                        said, tr("exit status {status}", status=status))[-300:]))
                 # (the variables given while it runs: `secrets list --run` - an older sandbox-ai lists none)
                 status, out, _err = self.sai.host_run(host, "secrets", "list", "--run", run.run, "--json", timeout=60)
                 try:
@@ -2780,17 +2788,20 @@ class GivenBox(CredentialTab):
                     listed = []
                 rows += given_rows(run.run, run.name, shown if isinstance(shown, dict) else {},
                                    listed if isinstance(listed, list) else [])
-            return rows
+            return rows, failed
         background(read, owner=self, timeout=300, source=self.refresh_button,
                    done=lambda result, error: self.shown(host, token, result, error))
 
     def shown(self, host, token, result, error):
         if token != self.token or host != self.host:
             return
+        rows, failed = result if error is None and isinstance(result, tuple) else (result, [])
         if error is not None:
             self.message.setText(printable_text(error))
-            result = []
-        self.rows = list(result or [])
+            rows = []
+        elif failed:  # (what could not be read first, in the error colour)
+            widgets.set_notice(self.message, "\n".join(failed), "error")
+        self.rows = list(rows or [])
         kinds = {"git": tr("Git login"), "key": tr("API key"), "var": tr("Variable")}
         fill(self.list, [[run_label(types.SimpleNamespace(run=r["run"], name=r["name"])), kinds[r["kind"]],
                           r["what"], r["detail"], r["where"]] for r in self.rows],

@@ -1302,7 +1302,7 @@ class Ruleset:
 # A guard rail, not a boundary: Bash runs whatever it is given (python -c, a script, base64), and the agent's
 # network goes through the proxy anyway. The hook fails closed: whatever goes wrong refuses the call.
 
-HOOK_DIR, HOOK_SOCKET = AGENT_HELPERS.HOOK_DIR, AGENT_HELPERS.HOOK_SOCKET
+HOOK_DIR, HOOK_SOCKET = Path(AGENT_HELPERS.HOOK_DIR), Path(AGENT_HELPERS.HOOK_SOCKET)
 HOOK_LIMIT, HOOK_VALUE_LIMIT = AGENT_HELPERS.HOOK_LIMIT, AGENT_HELPERS.HOOK_VALUE_LIMIT
 HOOK_READ_LIMIT, HOOK_TIMEOUT = AGENT_HELPERS.HOOK_READ_LIMIT, AGENT_HELPERS.HOOK_TIMEOUT
 HOOK_AT_ONCE = AGENT_HELPERS.HOOK_AT_ONCE
@@ -1620,21 +1620,11 @@ class HookServer:
 # user's `sandbox-ai net allow|revoke` sends what to add or take back; the supervisor rewrites the
 # firewall's "runtime" chain and the proxy's allow-list. Names reach /etc/hosts from the host side.
 
-CONTROL_DIR = Path("/sandbox/control")
-
-# macOS: the container runs in podman machine's Linux VM, and a Unix socket made on one side of its shared folders
-# (virtiofs) cannot be connected from the other. The launcher marks such a run (config.json "machine": {"host": the
-# Mac's address as the VM reaches it}); then the supervisor listens in VM_CONTROL_DIR (the container's own /run, hidden
-# from the agent as the control directory is), and the host's commands reach it through `podman exec ... runtime.py
-# --internal-control-client`. That client runs in the sandbox's PID namespace, where control_peer_refused refuses every
-# peer: a request of it is taken only with the token the launcher wrote into the run's directory (EXEC_TOKEN, 0600,
-# never mounted for the agent), which `sandbox-ai net` reads on the host and sends along.
-VM_CONTROL_DIR = Path("/run/sandbox-control")
+# (CONTROL_DIR, VM_CONTROL_DIR, CONTROL_NOT_UP, CONTROL_REQUEST_LIMIT and CONTROL_LIMIT are in part 0, with the
+# control client that macOS's `podman exec` runs for the host's commands: it runs from part 0 alone.)
+# The token the launcher writes into the run's directory (0600, never mounted for the agent) for the requests of that
+# client (see VM_CONTROL_DIR), which `sandbox-ai net` reads on the host and sends along.
 EXEC_TOKEN = "exec.token"
-# The control client's exit status when the supervisor's control socket is not there (yet): the host says "does not
-# answer yet", as for a socket of its own (net.ask_machine; a start registered a moment ago is still coming up).
-CONTROL_NOT_UP = 3
-CONTROL_REQUEST_LIMIT = 65536
 # The supervisor's own connections to the Mac's host ports (PortRelay upstream): marked, so the firewall lets them
 # through to the Mac's address and the proxy's redirect leaves them alone. Only a process with CAP_NET_ADMIN can mark
 # a socket; the agent has none.

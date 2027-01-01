@@ -80,6 +80,7 @@ ENV_FILE = MOUNT + "/env.sh"       # the toolchains' variables, for a shell to r
 # The secrets given while the sandbox runs (`sandbox-ai secrets give RUN NAME --env`: 0600 beside the run's config.json,
 # = runtime.LIVE_SECRET_FILE), read by every shell that reads env.sh after them; out of reach of `sandbox-ai untrusted`.
 SECRET_ENV_FILE = "/sandbox/session/secret-env.sh"
+CPUS_FILE = "/sandbox/session/cpus.sh"  # the CPU limit as a count for new shells (= cpu_count.SANDBOX_FILE)
 PROFILE_TARGET = "/etc/profile.d/sandbox-ai-toolchains.sh"  # Podman: a login shell's PATH (/etc/profile resets it)
 SANDBOX_HOME = "/root"             # every sandbox's HOME
 SCHEMA = "sandbox-ai-toolchains"
@@ -1441,7 +1442,9 @@ def write_session(folder, entries):
              f'case ":${{PATH}}:" in *:{BIN}:*) ;; *) PATH="{BIN}:${{PATH}}"; export PATH ;; esac']
     for entry in entries:
         lines += [f"# {entry['name']} {entry['version']}", *default_lines(entry)]
-    lines += ["# the secrets given while it runs (sandbox-ai secrets give RUN NAME --env), last: they win",
+    lines += ["# the CPU limit as a count (sandbox-ai limits RUN --cpus N: cpu_count.py)",
+              f"[ -r {CPUS_FILE} ] && . {CPUS_FILE}",
+              "# the secrets given while it runs (sandbox-ai secrets give RUN NAME --env), last: they win",
               f"[ -r {SECRET_ENV_FILE} ] && . {SECRET_ENV_FILE}"]
     write_file(folder / "env.sh", "\n".join(lines) + "\n", 0o644)
     profile = folder / "profile.sh"

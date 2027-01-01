@@ -12,8 +12,9 @@
                                                        learnt anew)
   sandbox-ai hosts remove NAME
   sandbox-ai hosts test NAME [--json]                  SSH, the host's sandbox-ai version, its doctor
-  sandbox-ai hosts update NAME...|--all [--version X.Y.Z] [--sudo] [--jobs N] [--installation user|system|all]
-                       [--json]                        the host's own `sandbox-ai update` (signed, as install.sh
+  sandbox-ai hosts update NAME...|--all [--version X.Y.Z [--allow-downgrade]] [--sudo] [--jobs N]
+                       [--installation user|system|all] [--json]
+                                                       the host's own `sandbox-ai update` (signed, as install.sh
                                                        installed it): old -> new version per host, a summary
   sandbox-ai hosts update NAME...|--all --mode off|notify|download|auto [--at HH:MM[-HH:MM]] [--json]
                                                        the host's own update mode (sandbox-ai update mode there,
@@ -323,6 +324,11 @@ CONNECTION = ("ssh", "port", "identity", "command")  # what a shared connection 
 SOCKET_LIMIT = 104 - 1 - 17
 _failed = {}  # str(control path) -> time.monotonic() of a master start that failed in this process
 _failed_lock = threading.Lock()
+# A shared connection that carried a command of this process less than MASTER_TRUSTED seconds ago (well inside its
+# ControlPersist) is used without asking it first - `ssh -O check`, a process for each command: the web interface's
+# polls asked it before every read (performance round 0.2.92, remote: 2 -> 1 ssh per command; the app does the same).
+MASTER_TRUSTED = 30
+_carried = {}  # str(control path) -> time.monotonic() when a command through it ended (one per host: bounded)
 
 
 def temp_root(base=None, make=True):
@@ -542,6 +548,46 @@ def ensure_master(entry, path, runner=subprocess.run, deadline=None):
         os.close(fd)  # (and with it the lock)
 
 
+def master_carried(path):
+    """Whether the shared connection at PATH carried a command of this process less than MASTER_TRUSTED seconds ago
+    (and its socket is there): used then without `ssh -O check`."""
+    with _failed_lock:
+        when = _carried.get(str(path))
+    return when is not None and time.monotonic() - when < MASTER_TRUSTED and path.exists()
+
+
+def live_master(name, path=None, runner=subprocess.run):
+    """(entry, control socket) of host NAME's shared connection when one answers right now - it carried a command of
+    this process a moment ago (master_carried), or `ssh -O check` (answered by the master on this machine: no round
+    trip to the host) - else None; never one started here. `hosts run` without a terminal goes through it (a
+    connection of its own costs the whole handshake: 0.29 s of 0.4 s on a LAN; performance round 0.2.92, remote p2)."""
+    if name == LOCAL:
+        return None
+    entry = load(path).get(name)
+    control = control_path(entry) if entry else None
+    if control is None or not control.exists() or master_failed(control):
+        return None
+    if master_carried(control):
+        return entry, control
+    base = ssh_base(entry, control=control)
+    try:
+        ok = runner([base[0], *base[1:-2], "-O", "check", "--", entry["ssh"]], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    return (entry, control) if ok else None
+
+
+def note_carried(path, ok):
+    """Remember that the shared connection at PATH carried a command just now (OK), or forget it (it failed: the next
+    command asks it first)."""
+    with _failed_lock:
+        if ok:
+            _carried[str(path)] = time.monotonic()
+        else:
+            _carried.pop(str(path), None)
+
+
 def stop_master(entry, path=None, runner=subprocess.run, timeout=5, how="exit"):
     """Ask the shared connection for ENTRY (at PATH, else its usual place) to exit (HOW "exit": its sessions end
     too; for a host that was removed or whose connection settings changed) or to stop taking new sessions (HOW
@@ -550,6 +596,7 @@ def stop_master(entry, path=None, runner=subprocess.run, timeout=5, how="exit"):
     path = path or control_path(entry)
     if path is None or not path.exists():
         return False
+    note_carried(path, False)
     try:
         base = ssh_base(entry, control=path)
         return runner([base[0], *base[1:-2], "-O", how, "--", entry["ssh"]], stdin=subprocess.DEVNULL,
@@ -754,6 +801,23 @@ def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=N
             remote_command(entry, args, sudo, executable, env)]
 
 
+def json_failure_left_out(status, out):
+    """OUT (the standard output of a sandbox-ai command that ended with STATUS) without the shared answer of a failing
+    --json command ({"ok": false, "error": ..., "status": STATUS}: main.json_failure, 0.2.92): its readers here - the
+    web interface's, a transfer's, the app's - take standard output whatever the status and say standard error's
+    words when it holds no JSON; that answer only repeats them."""
+    text = str(out or "")
+    if not status or not text.startswith('{"ok": false, "error": ') or text.count("\n") > 1:
+        return out
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        return out
+    shared = isinstance(found, dict) and set(found) == {"ok", "error", "status"} and found["ok"] is False and \
+        found["status"] == status and isinstance(found["error"], str)
+    return "" if shared else out
+
+
 def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, sudo=None, executable=None,
         notes=None, shared=None):
     """(exit status, stdout, stderr) of `sandbox-ai ARGS` on host NAME; 255 when SSH itself failed, 124 when it
@@ -767,10 +831,13 @@ def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, s
     if name != LOCAL and runner is subprocess.run:  # (tests give a runner of their own: one command each)
         entry = load(path).get(name)
         control = (shared if shared is not None else control_path(entry)) if entry else None
-        if control is not None and shared is None and not ensure_master(entry, control, deadline=deadline):
+        if control is not None and shared is None and not master_carried(control) and \
+                not ensure_master(entry, control, deadline=deadline):
             control = None
     status, out, err, answered = run_once(name, args, input, deadline - time.monotonic(), timeout, path, runner,
                                           sudo, control, executable, notes)
+    if control is not None:
+        note_carried(control, status not in (124, 127, 255) and "Control socket connect(" not in (err or ""))
     if control is not None and (status == 255 or status == 124 and not answered):
         # The master may be dead (it still answers -O check, locally): it stops taking new sessions (-O stop, so
         # the commands running through it on that host go on), and the next command makes a new one. The command
@@ -782,7 +849,7 @@ def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, s
                                                                   min(timeout, CONNECT_TIMEOUT + 5)),
                                            timeout, path, runner, sudo, None, executable, notes)
     ran(name, f"sandbox-ai {LOG.command_line(args)}", begun, status, err)
-    return status, out, err
+    return status, json_failure_left_out(status, out), err
 
 
 def ran(name, what, begun, status, err):
@@ -930,7 +997,7 @@ def run_with_file(name, args, source, timeout=3600, path=None, runner=subprocess
         out, err = (value.decode("utf-8", "replace") if isinstance(value, bytes) else value or ""
                     for value in (done.stdout, done.stderr))
     ran(name, f"sandbox-ai {LOG.command_line(args)} < {Path(source).name}", begun, status, err)
-    return status, out, err
+    return status, json_failure_left_out(status, out), err
 
 
 class CountedStream:
@@ -1021,7 +1088,7 @@ def run_lines(name, args, on_line, timeout=900, path=None, popen=subprocess.Pope
     if late:
         status, stderr = 124, (stderr + "\n" if stderr else "") + f"sandbox-ai on {name}: no answer within {timeout} s"
     ran(name, f"sandbox-ai {LOG.command_line(args)}", begun, status, stderr)
-    return status, stdout, stderr
+    return status, json_failure_left_out(status, stdout), stderr
 
 
 def run_with_stream(name, args, writer, timeout=3600, idle=600, on_event=None, path=None, popen=subprocess.Popen):
@@ -1119,7 +1186,7 @@ def run_with_stream(name, args, writer, timeout=3600, idle=600, on_event=None, p
     else:
         status = process.returncode
     ran(name, f"sandbox-ai {LOG.command_line(args)} < (a stream)", begun, status, stderr)
-    return status, stdout, stderr
+    return status, json_failure_left_out(status, stdout), stderr
 
 
 

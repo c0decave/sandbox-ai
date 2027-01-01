@@ -191,14 +191,22 @@ def test_fill_limits_gives_podman_stats_the_cpu_limit_of_the_start_or_the_one_se
     assert "cpu_lim" not in lw.fill_limits({}, {}, None)
 
 
-def test_the_80_percent_warnings_never_go_to_the_phone_the_others_still_do():
+def test_resource_warnings_never_go_to_the_phone_through_the_safeguards():
+    """0.2.92 (user 2026-12-31: "the phone only at 95 %"): neither the 80 % load warnings nor the monitor's older
+    ones (memory near the limit at 90 %, the CPU limit holding a run back, processes near the limit, the host low on
+    memory, the proxy's places full) go to the phone; the 95 % ones are sent by the monitor itself. A process ended
+    for memory, an OOM kill and a usage limit still go there."""
     spec = importlib.util.spec_from_file_location("safeguards_for_load_watch", ROOT / "sandbox/safeguards.py")
     sg = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sg)
     load = {"kind": "resources", "count": 1, "entry": {"kind": "resources", "target": "load-memory"}}
     assert sg.phone_event(load) is None
-    memory = {"kind": "resources", "count": 1, "entry": {"kind": "resources", "target": "memory"}}
-    assert sg.phone_event(memory)[0] == "limits"
+    for target in ("memory", "cpu", "pids", "io", "host-memory", "connection proxy", None):
+        warning = {"kind": "resources", "count": 2, "entry": {"kind": "resources", "target": target}}
+        assert sg.phone_event(warning) is None, target
+    for kind in ("memory", "oom", "usage-limit"):
+        assert sg.phone_event({"kind": kind, "count": 1, "entry": {"target": "x"}})[0] == "limits", kind
+    assert sg.phone_event({"kind": "firewall", "count": 1, "entry": {"target": "x"}})[0] == "safeguards"
     sent, shown = [], []
 
     class Approvals:
@@ -211,3 +219,17 @@ def test_the_80_percent_warnings_never_go_to_the_phone_the_others_still_do():
             shown.append(title)
     sg.desktop_sender(Approvals)({**load, "level": "warning", "title": "resource warning", "text": "t"})
     assert sent == [] and shown == ["resource warning"]  # (the desktop and the app still show it)
+
+
+def test_a_kept_starts_warning_suggests_keep_for_its_later_starts_too():
+    """0.2.92 (user 2026-12-31): the raise command of a kept start keeps the new limit for its later starts too
+    (limits ... --keep); a run without a kept start (keep False, the default) gets the command without it."""
+    watch = lw.LoadWatch("claude-1", "web", keep=True)
+    [warning] = fed(watch, samples(0, 60, mem=int(7.2 * GIB), mem_lim=8 * GIB))[0]
+    assert warning["argv"] == ["limits", "claude-1", "--memory", "12g", "--keep"]
+    assert "sandbox-ai limits claude-1 --memory 12g --keep (--keep: its later starts too" in warning["advice"]
+    [plain] = fed(lw.LoadWatch("claude-1", "web"), samples(0, 60, mem=int(7.2 * GIB), mem_lim=8 * GIB))[0]
+    assert plain["argv"] == ["limits", "claude-1", "--memory", "12g"] and "--keep" not in plain["advice"]
+    # the summary the list, the app and the web read carries it as it is
+    [entry] = lw.summary({"warnings": [warning]})
+    assert entry["argv"][-1] == "--keep"

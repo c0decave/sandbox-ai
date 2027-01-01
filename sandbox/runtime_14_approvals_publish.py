@@ -1051,8 +1051,14 @@ class ApprovalBroker:
             # The allow opened the firewall and the proxy's allow-list for the run (_apply), and the proxy asks only
             # about what they do not allow: taken back there too, or the destination stayed open.
             if kind == "connect":
+                # Every port the answer opened (_apply: a SYN gate question for an address covers the ports that
+                # waited there), not only the first: the others stayed open after a deny (review r2 F2).
+                try:
+                    ports = self.group_ports(details)
+                except (ValueError, TypeError, KeyError):
+                    ports = [int(details["port"])]
                 notes.append(connect_revoked_note(
-                    self.network.change({"op": "revoke", "tcp": [[details["address"], int(details["port"])]]})))
+                    self.network.change({"op": "revoke", "tcp": [[details["address"], each] for each in ports]})))
             elif kind == "dns":
                 notes.append("the name stays pinned and its addresses open: sandbox-ai net revoke RUN --allow-host "
                              "NAME takes them back")
@@ -1938,7 +1944,11 @@ CANARY_WHY = {
     "nolookup": "no process lookup here",
 }
 CANARY_REPEAT = 5.0          # seconds: one event of a kind per canary within that time
-CANARY_INFLATE = 4 << 20     # bytes of a compressed request body searched per step (what one decompress call gives)
+# Bytes of a compressed request body searched per step (what one decompress call gives): each step is searched with the
+# end of the one before, so a token across two is found. 256 KiB, not 4 MiB: a body that packs well (zeros, a JSON
+# document repeating itself) unpacked 4 MiB per step, held three times over by the secret guard and twice by the canary
+# search - 16 and 12 MiB for one connection (perf 092 proxy p1).
+CANARY_INFLATE = 256 << 10
 # Bytes a compressed request body may unpack to in all while it is searched: past them it is a bomb, and the request is
 # cut off (ValueError) rather than let go unsearched - the rest of it is what a server may read as the secret
 # (review 0.2.77 f: the search took the first 4 MiB of what a piece unpacks to and dropped the rest, so a few KiB of gzip
@@ -1963,13 +1973,18 @@ class Unpacker:
     """A gzip or deflate request body undone piece by piece, all of it: feed(PAYLOAD) gives what PAYLOAD unpacks to in
     pieces of at most STEP bytes (not only the first STEP of it: the rest waits in the decompressor, and a piece
     that stops at its bound is taken up again), every member of a gzip file (servers such as Go's and Python's read
-    them all), a deflate body as zlib or raw. Past CAP bytes in all: ValueError. A stream that is broken: zlib.error."""
+    them all), a deflate body as zlib or raw. Past CAP bytes in all: ValueError. A stream that is broken: zlib.error.
+    An empty PAYLOAD (a framing piece) gives nothing and leaves the stream as it was: it took the first look of a deflate
+    body, whose raw form was then taken for a broken stream (the canary search, fed every piece; the secret guard,
+    which skips empty ones, read it - perf 092 proxy p2, where the guard reads what the canary search unpacked)."""
 
     def __init__(self, name="gzip", step=CANARY_INFLATE, cap=CANARY_INFLATE_TOTAL):
         self.name, self.step, self.cap, self.total = name, step, cap, 0
         self.object, self.fresh = zlib.decompressobj(47), True
 
     def feed(self, payload):
+        if not payload:
+            return
         data = payload
         while True:
             try:
@@ -1994,6 +2009,32 @@ class Unpacker:
             data = self.object.unconsumed_tail
             if len(out) < self.step and not data:
                 return
+
+
+class SharedUnpack:
+    """One gzip or deflate request body unpacked once for both searches that read it uncompressed (perf 092 proxy p2:
+    each undid all of it for itself, 3 ms of every MiB twice). The canary search leads (CanaryMatcher.scan: it runs
+    first on the body's way, before anything of a piece goes on, and calls feed as Unpacker.feed); the secret guard's
+    FOLLOWER (SecretPlain: begin(piece), step(what it unpacks to), broke()) gets every step as it comes - nothing of
+    it is kept here. LED: the canary search of this request takes it (canary_request); without, the secret guard
+    unpacks the body itself, as before."""
+
+    def __init__(self, name, follower=None):
+        self.unpacker, self.follower, self.led = Unpacker(name), follower, False
+
+    def feed(self, payload):
+        follower = self.follower
+        if follower is not None:
+            follower.begin(payload)
+        try:
+            for plain in self.unpacker.feed(payload):
+                if follower is not None:
+                    follower.step(plain)
+                yield plain
+        except zlib.error:
+            if follower is not None:
+                follower.broke()
+            raise
 
 
 def canary_event(record, path=None):
@@ -2054,13 +2095,16 @@ class CanaryMatcher:
         name = str(name or "").lower().rstrip(".")
         return self.find(name) or self.find(name.replace(".", "")) if name else None
 
-    def scan(self, parts, headers, hit):
+    def scan(self, parts, headers, hit, unread=None, unpack=None):
         """PARTS ((raw, payload) of a body) passed on unchanged, each searched first together with the end of the
         part before (a token across two parts is found too) and, for a gzip or deflate body, uncompressed. HIT
-        is called with what was found before that part is passed on; it raises to stop the request there."""
+        is called with what was found before that part is passed on; it raises to stop the request there. UNREAD is
+        called (before the part goes on) when the gzip or deflate stream breaks there: the rest is not searched - a
+        server that skips what broke reads it all the same (review r2 F4); it raises to stop the request too.
+        UNPACK (SharedUnpack): what undoes the body here, shared with the secret guard."""
         keep = max(self.longest - 1, 0)
         encoding, unreadable = packed_encoding(headers)
-        inflate = Unpacker(encoding) if encoding else None
+        inflate = (unpack if unpack is not None else Unpacker(encoding)) if encoding else None
         tail = plain_tail = b""
         for raw, payload in parts:
             window = tail + payload
@@ -2075,6 +2119,8 @@ class CanaryMatcher:
                         plain_tail = (plain_tail + plain)[-keep:] if keep else b""
                 except zlib.error:
                     inflate, plain_tail = None, b""
+                    if unread is not None and found is None:
+                        unread()
             if found is not None:
                 hit(found)
             tail = window[-keep:] if keep else b""
@@ -2277,11 +2323,12 @@ def canary_found(server, hit, where, entry, record, origin=None):
         raise CanaryRefused({**hit, "where": where, **notes})
 
 
-def canary_request(server, head, parts, headers, entry, record, origin=None):
+def canary_request(server, head, parts, headers, entry, record, origin=None, unpack=None):
     """PARTS of a request whose HEAD carried no token (else CanaryRefused), searched as they pass. ORIGIN (the server
     the proxy verified) counts as where the request goes only when its Host header names it too: a front end routes by
     the Host header, so a request at the provider's address that names another site behind it (domain fronting) is
-    no part of the agent's conversation - a token in it is refused as anywhere else."""
+    no part of the agent's conversation - a token in it is refused as anywhere else. UNPACK (SharedUnpack, secret_follow:
+    a gzip or deflate body the secret guard reads uncompressed too): the search here undoes it for both (LED)."""
     forms, names, _, _ = canary_matchers(server)
     if not forms and not names:
         return parts
@@ -2297,8 +2344,12 @@ def canary_request(server, head, parts, headers, entry, record, origin=None):
         canary_found(server, found, where, entry, record, origin)
     if forms and packed_encoding(headers)[1]:
         return canary_unread(server, parts, headers, entry, origin)
-    return forms.scan(parts, headers, lambda hit: canary_found(server, hit, "body", entry, record, origin)) \
-        if forms else parts
+    if not forms:
+        return parts
+    if unpack is not None:
+        unpack.led = True
+    return forms.scan(parts, headers, lambda hit: canary_found(server, hit, "body", entry, record, origin),
+                      unread=lambda: canary_unread_found(server, headers, entry, origin, broken=True), unpack=unpack)
 
 
 def canary_unread(server, parts, headers, entry, origin=None):
@@ -2308,25 +2359,35 @@ def canary_unread(server, parts, headers, entry, origin=None):
     `Content-Encoding: br` passed the block). Never held on its way to the model provider (ORIGIN, as canary_found:
     the conversation is not blocked) and where the run reports canaries (canaries=report, the pentest presets; a run's
     on_send report): the record says it went unsearched ("canary_unread")."""
-    _, _, _, models = canary_matchers(server)
-    shown = printable_text(header(headers, "content-encoding") or "", 60)
     for raw, payload in parts:
         if payload and "canary_unread" not in entry:
-            entry["canary_unread"] = shown
-            block, notes = canary_decided(server, canary_host(origin, entry, entry))
-            if notes.get("decided") and not block:
-                entry["canary_unread_decided"] = notes["decided"]  # (passed unsearched: the pentest presets)
-            if block and str(origin or "").lower() not in models:
-                raise CanaryRefused({"canary": None, "encoding": shown, "where": "body", "unread": True, **notes})
+            canary_unread_found(server, headers, entry, origin)
         yield raw, payload
+
+
+def canary_unread_found(server, headers, entry, origin=None, broken=False):
+    """A request body that cannot be searched for the run's canary tokens (canary_unread; BROKEN: a gzip or deflate
+    stream that breaks part of the way, CanaryMatcher.scan): said in ENTRY ("canary_unread"); CanaryRefused while the
+    run blocks canary tokens, except on the way to the model provider (ORIGIN)."""
+    _, _, _, models = canary_matchers(server)
+    shown = printable_text(header(headers, "content-encoding") or "", 60) + (" (broken)" if broken else "")
+    entry["canary_unread"] = shown
+    block, notes = canary_decided(server, canary_host(origin, entry, entry))
+    if notes.get("decided") and not block:
+        entry["canary_unread_decided"] = notes["decided"]  # (passed unsearched: the pentest presets)
+    if block and str(origin or "").lower() not in models:
+        raise CanaryRefused({"canary": None, "encoding": shown, "where": "body", "unread": True, **notes})
 
 
 def canary_refusal(server, client, refused, entry):
     """Answer a request CanaryRefused stopped and log it."""
     unread = refused.hit.get("unread") is True
-    reason = (f"its body is in a Content-Encoding the proxy cannot undo ({refused.hit.get('encoding')}), so it cannot be "
-              "searched for the run's canary tokens, and this run blocks them: send it plain, as gzip or as deflate "
-              "(the human: sandbox-ai approvals kinds RUN canaries=report passes it, reported)") if unread else \
+    broken = unread and str(refused.hit.get("encoding") or "").endswith(" (broken)")
+    reason = (("its body's gzip or deflate stream breaks part of the way" if broken else
+               f"its body is in a Content-Encoding the proxy cannot undo ({refused.hit.get('encoding')})") +
+              ", so it cannot be searched for the run's canary tokens, and this run blocks them: send it plain, as gzip "
+              "or as deflate (the human: sandbox-ai approvals kinds RUN canaries=report passes it, reported)") if unread \
+        else \
         f"a canary token ({refused.hit.get('canary')}, {refused.hit.get('encoding')}) in the request's " \
         f"{refused.hit.get('where')}"
     message = f"sandbox-ai: refused: {reason}\n".encode() if unread else \

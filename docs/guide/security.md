@@ -236,8 +236,20 @@ and `unshare -r` inside fails until `sudo sysctl -w kernel.apparmor_restrict_unp
 
 Every sandbox runs with limits on memory, swap, CPU and processes (change them while
 it runs with `sandbox-ai limits [RUN] --memory 16g --swap 2g --cpus 4 --pids none`, which
-sets the sandbox's systemd unit or, where delegated, its cgroup files; `limits [RUN] --show` says
-what it has now, the swap in use too):
+sets the sandbox's systemd unit or, where delegated, its cgroup files - and the cgroup below it the agent runs in,
+crun's `container` leaf; `limits [RUN] --show` says what binds now, read from there up, the swap in use too). The
+size of `/tmp` (`--tmp-size`) stays until a restart: `limits RUN --tmp-size 6g` offers `resume NAME --restart
+--tmp-size 6g`. `--cpus` is a quota; the agent's tools are told it as a count, rounded up (`--cpus 1.5`: 2):
+`OMP_NUM_THREADS` (so `nproc` and `make -j$(nproc)` follow), `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
+`NUMEXPR_MAX_THREADS`, `GOMAXPROCS`, `CARGO_BUILD_JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `UV_CONCURRENT_BUILDS`,
+`PYTHON_CPU_COUNT`, `MAKEFLAGS=-jN`, `-XX:ActiveProcessorCount=N` appended to `JAVA_TOOL_OPTIONS`; `SANDBOX_AI_CPUS`
+is the limit. A variable you pass (`--env`) stays yours. After `limits --cpus N` new shells get the new count
+(`/sandbox/session/cpus.sh`); running processes keep theirs.
+`limits RUN ... --keep` puts the new values into the saved options of its kept start too (as `resume NAME --memory
+16g` keeps them; `none` stays no limit), so its next start, restart and resume use them; `--show` marks them
+`(kept)` or `(later starts: X)`. A task or a `--no-keep` start has nothing to keep them in (said, nothing changed).
+The app's and the web's limits dialog: *Keep for later starts*, checked by default; the load warnings of a kept start
+suggest `--keep` too.
 
 | Option | Default | `none` |
 |---|---|---|
@@ -287,7 +299,7 @@ Every run's launcher records what the run uses every 10 seconds (`monitor_interv
 
 The series are in the project's log folder: `monitor-TIME-RUN.jsonl` (every sample, a day), `monitor-1m-...` (minutes, a week), `monitor-1h-...` (hours, 30 days); compressed by `sandbox-ai gc` after the run, removed with the other logs (`log_days`). One launcher at a time records the host too (CPU busy, load, free memory, swap, disk IO, network, processes; on macOS load, memory, swap, network and threads only).
 
-Warnings, each with what helps: memory at 90 % of the limit, an out-of-memory kill, the CPU limit holding a run back for two minutes, a run waiting for its disk, a run idle for 30 minutes that holds a GiB or more, processes near `--pids`, the host low on memory or swapping. They become safeguard records (popups in the app and web interface, a grouped desktop notification), activity entries (kind `resources`) and series lines.
+Warnings, each with what helps: memory at 90 % of the limit, an out-of-memory kill, the CPU limit holding a run back for two minutes, a run waiting for its disk, a run idle for 30 minutes that holds a GiB or more, processes near `--pids`, the host low on memory or swapping. They become safeguard records (popups in the app and web interface, a grouped desktop notification), activity entries (kind `resources`) and series lines. The phone (`sandbox-ai notify`, event `limits`) gets none of them: only a run working at 95 % of a limit (once per episode), an out-of-memory kill and a process the memory watch ended.
 
 - `sandbox-ai top [--host HOST] [--project DIR] [--sort cpu|mem|io|net|pids] [--json] [--watch [S]]`: what runs now, the heaviest first, with the host's totals and each run's warnings and suggestion (a run without a collector's look is measured over a second; `--no-measure` never).
 - `sandbox-ai stats usage [--since 7d] [--by project|run|agent] [--project DIR] [--json] [--series]`: averages, peaks and totals of the window (`--since` 15m to 30d), the top consumers, runs idle while holding memory, warnings, the host's totals; `--series` adds per-slot data for charts.

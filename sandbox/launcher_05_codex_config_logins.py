@@ -317,12 +317,18 @@ def prepare_home(a, home):
         src, dest = value.rsplit(":", 1)
         copies.append((Path(src), dest, False))
     for source, dest, discovered in copies:
+        if not discovered and os.path.lexists(home.joinpath(*PurePosixPath(dest).parts)) and \
+                not (PurePosixPath(dest).is_absolute() or ".." in PurePosixPath(dest).parts):
+            # A reused HOME (a kept start resumed, --state-dir) has it from its earlier start: kept, as a login
+            # there is (--copy-auth) - every resume of a start with --copy or --auth-file was refused "Refusing to
+            # overwrite existing sandbox file" (review 0.2.92 launcher r1).
+            continue
         (copy_auth_file if discovered else copy_private)(source, home, dest)
         copied.append((source, dest))
     if a.local_config:
         replace_private(read_config_bytes(Path(a.local_config).expanduser().resolve()), home,
                         ".config/opencode/opencode.jsonc")
-    if a.import_codex_auth:
+    if a.import_codex_auth and not os.path.lexists(home / AUTH_TARGETS["opencode"]):  # (a reused HOME's: kept)
         imported = opencode_auth_from_codex(a.import_codex_auth)
         with tempfile.TemporaryDirectory(prefix="agent-auth-import-") as directory:
             source = Path(directory) / "auth.json"
@@ -1716,8 +1722,12 @@ def privacy_rules_choice(a):
 
 def privacy_context(a):
     """What the privacy check derives rules from: the host's values plus the private addresses, Git servers,
-    account names and tokens this run is given."""
-    context = load_privacy_module().host_context()
+    account names and tokens this run is given. The host's values are asked once per start (git config: a process
+    each time; the proxy's files and the hooks' rules both ask)."""
+    host = getattr(a, "privacy_host_context", None)
+    if host is None:
+        host = a.privacy_host_context = load_privacy_module().host_context()
+    context = copy.deepcopy(host)
     context["addresses"] = [address for address, _ in tcp_targets(a)]
     context["servers"], context["tokens"] = [], []
     for credential, token in git_tokens(a) + registry_git_tokens(a)[0]:
@@ -1825,6 +1835,9 @@ def resource_limits(a):
     if memory != "none":
         if not re.fullmatch(r"[1-9][0-9]{0,6}[kmg]?", memory):
             raise ValueError(f"--memory expects a size such as 4g or 512m, or none: {a.memory!r}")
+        if size_bytes(memory) < MEMORY_FLOOR:  # (below it the sandbox's supervisor was killed before the agent ran)
+            raise ValueError(f"--memory is at least 128m (the sandbox's own supervisor - its firewall and connection "
+                             f"proxy - needs some 100m; an agent some 512m): {a.memory!r}")
         limits["memory"] = memory
     cpus = str(a.cpus).strip().lower() if a.cpus is not None else str(max(1, engine_cpus(a) // 2))
     if cpus != "none":
@@ -2115,14 +2128,38 @@ def machine_room_block(item, again):
                        f"({item['security'] or item['why']})"])
 
 
+_engine_cpus = {}  # {--podman-url or "": the CPUs that engine said} (engine_cpus asks once per run)
+
+
 def engine_cpus(a):
-    """The CPUs the engine's machine has: this host's on Linux, podman machine's VM on macOS."""
+    """The CPUs the engine's machine has: this host's on Linux, podman machine's VM on macOS, the other host's with
+    --podman-url. Where podman machine names none (a machine of another name, CONTAINER_HOST) and with --podman-url
+    the engine itself is asked (podman info) - never this machine's count for another's (a default --cpus 9 of the
+    Mac's 18 for a VM of 4)."""
     # getattr: `sandbox-ai limits` validates its values with a namespace of the three limits alone.
-    if sys.platform == "darwin" and not getattr(a, "podman_url", None):
+    url = getattr(a, "podman_url", None)
+    if sys.platform == "darwin" and not url:
         cpus = (podman_machine().get("Resources") or {}).get("CPUs")
         if isinstance(cpus, int) and cpus > 0:
             return cpus
+    if url or sys.platform == "darwin":
+        if (url or "") not in _engine_cpus:
+            _engine_cpus[url or ""] = podman_info_cpus(["podman", *(["--remote", "--url", url] if url else [])])
+        if _engine_cpus[url or ""]:
+            return _engine_cpus[url or ""]
     return os.cpu_count() or 1
+
+
+def podman_info_cpus(podman, timeout=30):
+    """The CPUs the engine PODMAN (its command: ["podman", "--remote", "--url", URL]) says it has (podman info), or
+    None when it cannot say (not there, no answer, no number)."""
+    try:
+        done = subprocess.run([*podman, "info", "--format", "{{.Host.CPUs}}"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (done.stdout or "").strip()
+    return int(text) if done.returncode == 0 and text.isdigit() and int(text) > 0 else None
 
 
 def check_platform(a):
@@ -2147,6 +2184,12 @@ def check_platform(a):
                           lacking="--gpu nvidia needs a Linux host with an NVIDIA GPU")
     if getattr(a, "gui_wayland", False):
         raise virtual_display_ways(a, "--gui-wayland needs a Wayland session (Linux); use --gui or --gui-vnc DIR")
+
+
+# The smallest --memory: what the sandbox's supervisor needs before the agent runs (live on podman machine, 2026-12-31:
+# 32m and 64m ended with exit status 137 before the agent ran, its supervisor killed - not a word, nothing to count;
+# 96m killed one of its helpers; 128m started). Podman's own smallest (6 MB) lies far below.
+MEMORY_FLOOR = 128 << 20
 
 
 def enforced_limits(a):

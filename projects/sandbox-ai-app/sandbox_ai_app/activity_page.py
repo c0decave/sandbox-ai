@@ -238,8 +238,10 @@ def text_line(record):
 
 
 class Entry:
-    """A record with what the table shows of it, computed once."""
-    __slots__ = ("record", "cells", "search", "kind", "color")
+    """A record with what the table shows of it, computed once; what the filter searches in, once it is asked (a
+    timeline of 20,000 events with details held 33 MiB of it, and made it at every read, for a filter that is mostly
+    left empty - performance round 0.2.92, app pages p2)."""
+    __slots__ = ("record", "cells", "words", "kind", "color", "found")
 
     def __init__(self, record):
         self.record = record
@@ -250,10 +252,19 @@ class Entry:
             printable(session_summary(record)) if self.kind == "session" else summary
         self.cells = [short_time(record.get("time")), tr(KINDS[self.kind]) if self.kind in KINDS else printable(self.kind),
                       agent_text(record), widgets.elide(words)]
-        details = json.dumps(record.get("details"), ensure_ascii=False)[:4000]
-        self.search = " ".join([summary, *([words] if words != summary else []), self.cells[2], self.kind,
-                                details]).lower()
-        self.color = None
+        self.words = words if words != summary else None  # (in the words of this moment's language)
+        self.color = self.found = None
+
+    @property
+    def search(self):
+        """The event's summary, its words, agent, kind and details (the first 4000 characters of their JSON), in
+        lower case: what the filter's text is looked for in."""
+        if self.found is None:
+            details = json.dumps(self.record.get("details"), ensure_ascii=False)[:4000]
+            self.found = " ".join([printable(self.record.get("summary") or ""),
+                                   *([self.words] if self.words is not None else []), self.cells[2], self.kind,
+                                   details]).lower()
+        return self.found
 
 
 class ActivityModel(QAbstractTableModel):

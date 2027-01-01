@@ -635,7 +635,7 @@ def test_a_give_back_that_fails_or_has_too_much_says_so(tmp_path, capsys):
 def test_the_supervisor_gives_back_after_the_agent_ended():
     import inspect
     source = inspect.getsource(rt.inner_bootstrap)
-    assert source.index("return wait_child(child)") < \
+    assert source.index("status = wait_child(child)") < \
         source.index("give_back([*nested.get(\"writable\", []), *added_writable()], began)")
     assert source.index("began = time.time()") < source.index("nested_setup(")
 

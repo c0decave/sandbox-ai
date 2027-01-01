@@ -612,7 +612,7 @@ Wiedergeburt wird das HOME damit verglichen, und jede Änderung seit dem letzten
 Start wird genannt, bevor die Sandbox startet; im Terminal bestätigen Sie mit
 Enter (oder brechen mit `n` ab). `sandbox-ai resume NAME --review-home` zeigt
 stattdessen die Unterschiede (`--json` für die App: `changes` mit `path`,
-`change`: added, removed, changed, mode oder type, und `diff`). Änderungen, die
+`change`: added, removed, changed, mode oder type, und `diff`). Das Manifest geht mit `session export`, `copy`/`move` mit Zustand und `duplicate` mit: der erste Resume am anderen Ende nennt, was sich seit dem letzten Start hier geändert hat. Änderungen, die
 Sie selbst gemacht haben oder die der Agent auf Ihren Wunsch gemacht hat (eine
 Einstellung, ein Plugin), sind zu erwarten; alles andere ist ein Grund,
 nachzusehen, bevor es weitergeht. Schlüssel und Tokens (`~/.ssh/id_*`,

@@ -1816,8 +1816,10 @@ def load_lines(found, most=3):
         top, name = load[0], printable(entry["name"])
         words = {"memory": "memory", "swap": "swap", "cpu": "CPU"}
         more = [f"{words.get(item.get('resource'), '?')} {item.get('percent') or 0:.0f} %" for item in load[1:]]
-        argv = top.get("argv") if isinstance(top.get("argv"), list) and len(top["argv"]) == 4 else None
-        rest = (f"; raise it: sandbox-ai limits {name} {printable(argv[2])} {printable(argv[3])}" if argv else
+        argv = top.get("argv") if isinstance(top.get("argv"), list) and (len(top["argv"]) == 4 or len(
+            top["argv"]) == 5 and top["argv"][4] == "--keep") else None  # (--keep: a kept start's, 0.2.92)
+        rest = (f"; raise it: sandbox-ai limits {name} {printable(argv[2])} {printable(argv[3])}"
+                + (" --keep" if len(argv) == 5 else "") if argv else
                 "; run fewer things at once in it") + (f" (also {', '.join(more)})" if more else "")
         lines.append((f"{name} works at {top.get('percent') or 0:.0f} % of its "
                       f"{words.get(top.get('resource'), '?')} limit", rest, top.get("level") == "critical"))
@@ -2198,7 +2200,7 @@ def parser():
                              help="how long to wait for it (each of them) to end (default 30)")
             sub.add_argument("-a", "--all", action="store_true",
                              help="every start of yours on this host that runs, is paused or orphaned (sessions, "
-                                  "runs, tasks; not the MCP servers), one after another; asked first with the list")
+                                  "runs, tasks; not the MCP servers), side by side; asked first with the list")
             sub.add_argument("-y", "--yes", action="store_true", help="with --all: without asking")
             saving = sub.add_mutually_exclusive_group()
             saving.add_argument("--keep", dest="keep", action="store_true", default=None,
@@ -2310,15 +2312,19 @@ def launcher_long_forms(argv):
     if len(argv) < 2 or argv[0] != "resume":
         return argv
     own = set(parser()._subparsers._group_actions[0].choices["resume"]._option_string_actions)
-    actions = launcher().option_actions() if hasattr(launcher(), "option_actions") else {}
+    actions = None  # (the launcher's, loaded only for a short option resume has not: `resume nas:web` loaded it,
+    #                  13 MiB and 50 ms, for nothing - performance round 0.2.92 cli p2)
     result, rest = list(argv[:2]), list(argv[2:])
     for index, token in enumerate(rest):
         if token == "--":
             result += rest[index:]
             break
         name, equals, value = token.partition("=")  # -me=4g too, as the launcher reads it
-        if token.startswith("-") and not token.startswith("--") and name not in own and name in actions:
-            token = max(actions[name].option_strings, key=len) + equals + value
+        if token.startswith("-") and not token.startswith("--") and name not in own:
+            if actions is None:
+                actions = launcher().option_actions() if hasattr(launcher(), "option_actions") else {}
+            if name in actions:
+                token = max(actions[name].option_strings, key=len) + equals + value
         result.append(token)
     return result
 

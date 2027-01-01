@@ -169,6 +169,7 @@ def test_merge_config(scenario):
 def test_merge_config_credential_copy(scenario, tmp_path):
     """A --copy of a login file is an auth choice: the command line's replaces the project file's."""
     notes = tmp_path / "notes.txt"
+    notes.write_text("notes\n")  # (validate refuses a --copy whose file is not there: review 0.2.92 launcher r1)
     credential = f"{Path.home()}/.claude/.credentials.json:.claude/.credentials.json"
     document = {"options": ["--copy", f"{notes}:notes.txt", "--copy", credential, "--dns"]}
     cli = {"happy": ["--no-auth"], "sad": ["--copy", f"{notes}:other.txt"],
@@ -430,6 +431,7 @@ def test_printable(scenario):
 def exposure_args(tmp_path, *options):
     for name in ("work", "rw", "ro", "state", "outside"):
         (tmp_path / name).mkdir(exist_ok=True)
+    (tmp_path / "state").chmod(0o700)  # (a HOME is yours alone: validate refuses another mode - launcher r1)
     return s.parse_args(["opencode", "--workspace", str(tmp_path / "work"), "--mount", f"{tmp_path / 'rw'}:/mnt/rw:rw",
                          "--mount", f"{tmp_path / 'ro'}:/mnt/ro:ro", "--state-dir", str(tmp_path / "state"), *options])
 
@@ -2166,6 +2168,7 @@ def test_review_workspace_inside_rw_mount_or_state_dir_is_refused(scenario, tmp_
     data = tmp_path / "data"
     workspace = data / "a" / "b" / "proj"
     workspace.mkdir(parents=True)
+    data.chmod(0o700)  # (as a --state-dir: yours alone)
     options = {"happy": ["--mount", f"{tmp_path / 'other'}:/mnt/o:rw"],
                "sad": ["--mount", f"{data}:/mnt/data:rw"], "edge": ["--state-dir", str(data)]}[scenario]
     (tmp_path / "other").mkdir()

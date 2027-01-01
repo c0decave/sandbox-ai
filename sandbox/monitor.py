@@ -9,10 +9,14 @@ The collector is part of each run's launcher on the host (Recorder): every INTER
 monitor_interval in your defaults, SANDBOX_AI_MONITOR_INTERVAL) it reads the counters of the run's own cgroup -
 the pod's with Podman (every container of it: the agent, the agents --with it, its services), the run's scope with
 Bubblewrap; cpu.stat, memory.current/peak/events, io.stat, pids.current, cpu/memory/io.pressure - and the network
-counters of its network namespace (/proc/PID/net/dev). A Bubblewrap run without a scope of its own (no limits) is
-measured by its process tree in /proc. Where this host cannot see the run's cgroup (macOS: Podman runs in podman
-machine's VM; --podman-url) one `podman stats` call every REMOTE_INTERVAL seconds stands in (CPU, memory, block IO,
-network, processes; no pressure there). With --gpu and nvidia-smi present, the GPU's use by the run's processes
+counters of its network namespace (/proc/PID/net/dev: the connection proxy runs in it, its traffic out is there; a
+Bubblewrap run's outer bwrap stays in the host's, its processes' own is read). A cgroup without the io controller
+(systemd gives a user's services cpu, memory and pids only) is measured by what its processes read from and wrote to
+storage (/proc/PID/io). A Bubblewrap run without a scope of its own (no limits) is measured by its process tree in
+/proc. Where this host cannot see the run's cgroup (macOS: Podman runs in podman machine's VM; --podman-url) one
+`podman stats` call every REMOTE_INTERVAL seconds stands in (CPU, memory, block IO, network - Podman 5's per
+interface, the pod's once -, processes; no pressure there). What none of them measures is said, with why ("unmeasured"
+of the live record and of `top`; "io_measured"/"net_measured" of `stats usage`), never shown as 0 bytes. With --gpu and nvidia-smi present, the GPU's use by the run's processes
 every GPU_INTERVAL seconds. MCP servers run in sandboxes of their own and are recorded alike; `top` and
 `stats usage` count them, and helpers (--helper), to the start they serve and its project.
 
@@ -140,6 +144,15 @@ def printable(value, limit=200):
 
 def number(value):
     """VALUE when it is a finite int or float (never a bool), else None: what a reader takes from a file."""
+    # (an int or float of a parsed line first, by its exact type: stats usage asks this millions of times - a week's
+    # minutes of a few runs - and the isinstance chain was a third of its time)
+    kind = type(value)
+    if kind is int:
+        return value
+    if kind is float:
+        return value if value - value == 0 else None  # (inf - inf and nan - nan are nan)
+    if value is None:
+        return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if isinstance(value, float) and not math.isfinite(value):
@@ -180,6 +193,29 @@ def read_text(path, limit=1 << 20):
             return stream.read(limit).decode("utf-8", "replace")
     except OSError:
         return None
+
+
+def proc_bytes(path, limit=4096):
+    """At most LIMIT bytes of the file PATH (a str: a /proc file of one process), or None when it cannot be read.
+    os.open and os.read on the path as text: a look reads a file or two of every process of a run (descendants: of
+    every process of the host), where pathlib, a file object and the decoding cost more than the read itself."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        pieces, size = [], 0
+        while size < limit:
+            piece = os.read(fd, limit - size)
+            if not piece:
+                break
+            pieces.append(piece)
+            size += len(piece)
+        return b"".join(pieces)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def read_int(path):
@@ -233,20 +269,68 @@ def io_bytes(path):
     return read, written
 
 
-def net_bytes(pid, proc=PROC, own=None):
+def net_bytes(pid, proc=PROC, own=None, members=()):
     """(received, sent) bytes of the network namespace of PID (/proc/PID/net/dev, every interface but lo), or None:
     no PID, gone, or the host's own namespace (OWN: this process's; a sandbox without one of its own would count
-    the host's whole traffic)."""
-    if not pid:
+    the host's whole traffic). A PID in the host's namespace with MEMBERS (the run's other processes): the namespace
+    most of them are in, when it is not the host's - Bubblewrap's outer bwrap, the process the launcher knows, stays
+    in the host's namespace while the sandbox's processes are in their own."""
+    if not pid and not members:
         return None
     try:
-        theirs = os.readlink(Path(proc) / str(pid) / "ns" / "net")
         mine = own if own is not None else os.readlink(Path(proc) / "self" / "ns" / "net")
     except OSError:
-        theirs = mine = None
-    if theirs is not None and theirs == mine:
+        mine = None
+    if pid:
+        theirs = netns_of(pid, proc)
+        if theirs is None or theirs != mine:
+            return net_dev(Path(proc) / str(pid) / "net" / "dev")
+    found = {}
+    for member in list(members)[:4096]:
+        ns = netns_of(member, proc)
+        if ns is not None and ns != mine:
+            found.setdefault(ns, []).append(member)
+    if not found:
         return None
-    return net_dev(Path(proc) / str(pid) / "net" / "dev")
+    for member in max(found.values(), key=len):
+        values = net_dev(Path(proc) / str(member) / "net" / "dev")
+        if values is not None:
+            return values
+    return None
+
+
+def netns_of(pid, proc=PROC):
+    """The network namespace of PID ("net:[N]"), or None (gone, not readable)."""
+    try:
+        return os.readlink(f"{proc}/{pid}/ns/net")
+    except OSError:
+        return None
+
+
+IO_NOT_MEASURED = ("not measured: no io controller for the run's cgroup (systemd: Delegate=io for user@.service) and "
+                   "its processes' /proc/PID/io cannot be read")
+IO_NOT_MEASURED_TREE = "not measured: its processes' /proc/PID/io cannot be read"
+NET_NOT_MEASURED_NS = "not measured: the run has no network namespace of its own (its traffic is the host's)"
+
+
+def proc_io(pids, proc=PROC):
+    """(bytes read, bytes written) from storage by the processes PIDS (/proc/PID/io read_bytes, write_bytes: what
+    each caused to be read from or written to a disk, its reaped children's included - never rchar/wchar, which count
+    pipes, sockets and the page cache), or None when none of them can be read."""
+    read = written = 0
+    counted = False
+    for pid in list(pids)[:4096]:
+        values = {}
+        for line in (proc_bytes(f"{proc}/{pid}/io") or b"").splitlines():  # (as pairs_colon, of bytes)
+            key, _, value = line.partition(b":")
+            value = value.split()
+            if value and value[0].isdigit():
+                values[key.strip()] = int(value[0])
+        if b"read_bytes" in values or b"write_bytes" in values:
+            counted = True
+            read += values.get(b"read_bytes", 0)
+            written += values.get(b"write_bytes", 0)
+    return (read, written) if counted else None
 
 
 def net_dev(path):
@@ -330,12 +414,17 @@ def limits_on_path(leaf, top):
 
 def count_processes(top):
     """Processes in the cgroup TOP and below it (cgroup.procs; threads are pids.current)."""
-    count = 0
+    return len(cgroup_pids(top))
+
+
+def cgroup_pids(top):
+    """The processes in the cgroup TOP and below it (cgroup.procs)."""
+    found = []
     for directory, _, _ in os.walk(top):
         text = read_text(Path(directory) / "cgroup.procs")
         if text:
-            count += sum(1 for line in text.split() if line.isdigit())
-    return count
+            found += [int(line) for line in text.split() if line.isdigit()]
+    return found
 
 
 def cgroup_counters(top, leaf=None, pid=None, proc=PROC, clock=time.time, own_netns=None):
@@ -360,27 +449,40 @@ def cgroup_counters(top, leaf=None, pid=None, proc=PROC, clock=time.time, own_ne
     swap = read_int(top / "memory.swap.current")
     if swap is not None:
         counters["swap"] = swap
+    members = cgroup_pids(top)
+    why = {}
+    # The disk: the cgroup's io.stat; without the io controller there (systemd gives a user's services cpu, memory and
+    # pids only: Delegate=pids memory cpu) what its processes read from and wrote to storage (/proc/PID/io).
     io = io_bytes(top / "io.stat")
+    if io is None:
+        io = proc_io(members, proc)
     if io is not None:
         counters["rbytes"], counters["wbytes"] = io
+    else:
+        why["io"] = IO_NOT_MEASURED
     tasks = read_int(top / "pids.current")
     if tasks is not None:
         counters["pids"] = tasks
-    counters["procs"] = count_processes(top)
+    counters["procs"] = len(members)
     for name, key in (("cpu", "cpu"), ("memory", "mem"), ("io", "io")):
         found = pressure(top / f"{name}.pressure")
         if "some" in found:
             counters[f"psi_{key}"] = found["some"]
         if "full" in found and key != "cpu":
             counters[f"psi_{key}_full"] = found["full"]
-    net = net_bytes(pid, proc, own_netns)
+    net = net_bytes(pid, proc, own_netns, members)
     if net is not None:
         counters["rx_bytes"], counters["tx_bytes"] = net
+    elif pid:
+        why["net"] = NET_NOT_MEASURED_NS
+    if why:
+        counters["why"] = why
     return counters
 
 
-def descendants(pid, proc=PROC):
-    """PID and every process below it (/proc/*/stat's parent PIDs)."""
+def descendants(pid, proc=PROC, stats=None):
+    """PID and every process below it (/proc/*/stat's parent PIDs). STATS (a dict): each process's stat as read
+    ({pid: bytes}), for a caller that looks at them too (tree_counters: one read of each per look)."""
     children = {}
     try:
         entries = os.listdir(proc)
@@ -389,10 +491,12 @@ def descendants(pid, proc=PROC):
     for entry in entries:
         if not entry.isdigit():
             continue
-        text = read_text(Path(proc) / entry / "stat", 4096)
-        if not text or ")" not in text:
+        data = proc_bytes(f"{proc}/{entry}/stat")
+        if not data or b")" not in data:
             continue
-        fields = text[text.rfind(")") + 2:].split()
+        if stats is not None:
+            stats[int(entry)] = data
+        fields = data[data.rfind(b")") + 2:].split()
         if len(fields) > 1 and fields[1].isdigit():
             children.setdefault(int(fields[1]), []).append(int(entry))
     found, queue = [], [int(pid)]
@@ -409,27 +513,37 @@ def tree_counters(pid, proc=PROC, clock=time.time, own_netns=None):
     exactly one living parent's cutime/cstime, or the root's), resident memory, disk IO (/proc/PID/io), threads and
     processes. No limits, no pressure."""
     tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
-    ticks = rss = read = written = threads = processes = 0
-    for index, member in enumerate(descendants(pid, proc)):
-        text = read_text(Path(proc) / str(member) / "stat", 4096)
-        if not text or ")" not in text:
+    page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 0
+    ticks = rss = threads = processes = 0
+    stats = {}
+    members = descendants(pid, proc, stats)  # (each stat read once: the parents' scan's)
+    for index, member in enumerate(members):
+        data = stats[member] if member in stats else proc_bytes(f"{proc}/{member}/stat")
+        if not data or b")" not in data:
             if index == 0:
                 return None
             continue
-        fields = text[text.rfind(")") + 2:].split()
+        fields = data[data.rfind(b")") + 2:].split()
         with contextlib.suppress(IndexError, ValueError):
             ticks += int(fields[11]) + int(fields[12]) + int(fields[13]) + int(fields[14])
             threads += int(fields[17])
-            rss += int(fields[21]) * os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 0
+            rss += int(fields[21]) * page
         processes += 1
-        io = pairs_colon(Path(proc) / str(member) / "io")
-        read += io.get("read_bytes", 0)
-        written += io.get("write_bytes", 0)
     counters = {"time": clock(), "source": "tree", "cpu_usec": ticks * 1_000_000 // tick, "mem": rss,
-                "rbytes": read, "wbytes": written, "pids": threads, "procs": processes}
-    net = net_bytes(pid, proc, own_netns)
+                "pids": threads, "procs": processes}
+    why = {}
+    io = proc_io(members, proc)
+    if io is not None:
+        counters["rbytes"], counters["wbytes"] = io
+    else:
+        why["io"] = IO_NOT_MEASURED_TREE
+    net = net_bytes(pid, proc, own_netns, members[1:])
     if net is not None:
         counters["rx_bytes"], counters["tx_bytes"] = net
+    else:
+        why["net"] = NET_NOT_MEASURED_NS
+    if why:
+        counters["why"] = why
     return counters
 
 
@@ -480,13 +594,38 @@ def pair_values(text):
     return size_value(first), size_value(second)
 
 
+def stats_network(row):
+    """(received, sent) bytes of one raw `podman stats` row, or None when it has no network figures: Podman 5 and
+    later give a map per interface ("Network": {"eth0": {"RxBytes", "TxBytes", ...}}, lo left out), Podman 4
+    NetInput / NetOutput."""
+    interfaces = row.get("Network")
+    if isinstance(interfaces, dict):
+        received = sent = 0
+        counted = False
+        for name, values in interfaces.items():
+            if str(name) == "lo" or not isinstance(values, dict):
+                continue
+            rx, tx = number(values.get("RxBytes")), number(values.get("TxBytes"))
+            if rx is None and tx is None:
+                continue
+            received, sent, counted = received + int(rx or 0), sent + int(tx or 0), True
+        return (received, sent) if counted else None
+    rx, tx = number(row.get("NetInput")), number(row.get("NetOutput"))
+    return None if rx is None and tx is None else (int(rx or 0), int(tx or 0))
+
+
+NET_NOT_MEASURED_STATS = "not measured: podman stats gives no network figures for this run's containers"
+
+
 def stats_counters(text, prefix, clock=time.time):
-    """The counters of the containers whose name starts with PREFIX (a run's pod: POD-...), summed, from what
-    `podman stats` printed (TEXT); None when none of them is there. Raw numbers (ContainerStats) where Podman gives
-    them, else its printed sizes and its CPU percentage of the moment."""
-    found, any_row = {"time": clock(), "source": "podman", "mem": 0, "mem_lim": 0, "rx_bytes": 0, "tx_bytes": 0,
-                      "rbytes": 0, "wbytes": 0, "pids": 0}, False
-    now_cpus, usec = 0.0, 0
+    """The counters of the containers whose name starts with PREFIX (a run's pod: POD-...) from what `podman stats`
+    printed (TEXT); None when none of them is there. CPU, memory, disk and processes are each container's own and
+    summed; the network is the pod's (every container of it shares its network namespace and reports the same bytes):
+    counted once, the highest. Raw numbers (ContainerStats) where Podman gives them, else its printed sizes and its CPU
+    percentage of the moment. No network figures at all: none ("why": {"net": ...}), never 0 bytes."""
+    found, any_row = {"time": clock(), "source": "podman", "mem": 0, "mem_lim": 0, "rbytes": 0, "wbytes": 0,
+                      "pids": 0}, False
+    now_cpus, usec, network = 0.0, 0, None
     for row in stats_rows(text):
         name = str(row.get("Name") or row.get("name") or "")
         if not name.startswith(prefix):
@@ -496,8 +635,7 @@ def stats_counters(text, prefix, clock=time.time):
             usec += int(row["CPUNano"]) // 1000
             found["mem"] += int(number(row.get("MemUsage")) or 0)
             found["mem_lim"] = max(found["mem_lim"], int(number(row.get("MemLimit")) or 0))
-            found["rx_bytes"] += int(number(row.get("NetInput")) or 0)
-            found["tx_bytes"] += int(number(row.get("NetOutput")) or 0)
+            net = stats_network(row)
             found["rbytes"] += int(number(row.get("BlockInput")) or 0)
             found["wbytes"] += int(number(row.get("BlockOutput")) or 0)
             found["pids"] += int(number(row.get("PIDs")) or 0)
@@ -508,19 +646,24 @@ def stats_counters(text, prefix, clock=time.time):
             found["mem"] += used or 0
             found["mem_lim"] = max(found["mem_lim"], limit or 0)
             received, sent = pair_values(row.get("net_io") or row.get("NetIO"))
-            found["rx_bytes"] += received or 0
-            found["tx_bytes"] += sent or 0
+            net = None if received is None and sent is None else (received or 0, sent or 0)
             read, written = pair_values(row.get("block_io") or row.get("BlockIO"))
             found["rbytes"] += read or 0
             found["wbytes"] += written or 0
             with contextlib.suppress(ValueError):
                 found["pids"] += int(str(row.get("pids") or row.get("PIDS") or "0"))
+        if net is not None:
+            network = net if network is None else (max(network[0], net[0]), max(network[1], net[1]))
     if not any_row:
         return None
     if usec:
         found["cpu_usec"] = usec
     else:
         found["cpu_now"] = round(now_cpus, 3)
+    if network is not None:
+        found["rx_bytes"], found["tx_bytes"] = network
+    else:
+        found["why"] = {"net": NET_NOT_MEASURED_STATS}
     return found
 
 
@@ -681,6 +824,23 @@ def host_counters_mac(run=subprocess.run, clock=time.time):
 
 
 # --- samples, rollups --------------------------------------------------------------------------------------------
+
+def pair_sum(entry, first, second):
+    """FIRST + SECOND of ENTRY (read + written, received + sent), or None when neither is measured (never 0 then)."""
+    values = [number(entry.get(key)) for key in (first, second)]
+    if values[0] is None and values[1] is None:
+        return None
+    return (values[0] or 0) + (values[1] or 0)
+
+
+UNMEASURED_KEYS = ("io", "net")
+
+
+def unmeasured_of(data):
+    """{"io", "net": why each is not measured} of a record's "unmeasured" (the collector's), only texts."""
+    data = data if isinstance(data, dict) else {}
+    return {key: printable(data[key], 300) for key in UNMEASURED_KEYS if isinstance(data.get(key), str)}
+
 
 def rate(after, before, key, seconds):
     if key not in after or key not in before or seconds <= 0:
@@ -1005,9 +1165,9 @@ class Assessor:
     warning suggests - a session is stopped and kept, a run ends for good, an MCP server and a helper wait between
     calls by nature (no command offered: stopping one would break the sandboxes that use it)."""
 
-    def __init__(self, run, name, host_cpus=None, role="run", owner=None):
+    def __init__(self, run, name, host_cpus=None, role="run", owner=None, keep=False):
         self.run, self.name, self.host_cpus = run, name or run, host_cpus or os.cpu_count() or 1
-        self.role, self.owner = role, owner
+        self.role, self.owner, self.keep = role, owner, bool(keep)  # (KEEP: a kept start - limits ... --keep)
         self.active, self.since, self.peak, self.high, self.oom = {}, {}, 0, 0, 0
         self.throttle_from, self.idle_from, self.idle_memory = None, None, 0
 
@@ -1116,8 +1276,9 @@ class Assessor:
             if pids_limit:
                 on, off = pids >= PIDS_NEAR * pids_limit, pids < PIDS_CLEAR * pids_limit
                 wanted = str(max(pids_limit * 2, 1024))
-                advice = f"raise --pids to {wanted}: {pids} of {pids_limit} processes and threads"
-                argv = ["limits", self.run, "--pids", wanted]
+                advice = (f"raise --pids to {wanted}: {pids} of {pids_limit} processes and threads"
+                          + (" (sandbox-ai limits ... --keep: its later starts too)" if self.keep else ""))
+                argv = ["limits", self.run, "--pids", wanted, *(["--keep"] if self.keep else [])]
             else:
                 on, off = pids >= PIDS_RUNAWAY, pids < PIDS_RUNAWAY * PIDS_CLEAR
                 advice = (f"{pids} processes and threads without a limit: a runaway? look with sandbox-ai usage "
@@ -1217,11 +1378,13 @@ class Recorder:
         self.run = str(header.get("run"))
         self.root = Path(root) if root is not None else monitor_root()
         self.series = Series(directory, self.run, header, interval)
-        self.assessor = Assessor(self.run, header.get("name"), host_cpus, *idle_role(header))
+        self.assessor = Assessor(self.run, header.get("name"), host_cpus, *idle_role(header),
+                                 keep=header.get("keeps") is True)
         L = module("load_watch")  # (working at its limits for most of the last minutes: load_watch.py)
-        self.load = L.LoadWatch(self.run, header.get("name"), window=L.window_setting(), host_cpus=host_cpus)
+        self.load = L.LoadWatch(self.run, header.get("name"), window=L.window_setting(), host_cpus=host_cpus,
+                                keep=header.get("keeps") is True)  # (a kept start: limits ... --keep, 0.2.92)
         self.host_cpus, self.warn, self.host, self.gpu, self.clock = host_cpus, warn, host, gpu, clock
-        self.before, self.spark, self.latest, self.source = None, [], None, None
+        self.before, self.spark, self.latest, self.source, self.why = None, [], None, None, {}
         self.host_lock, self.host_before, self.host_series, self.host_assessor = HostLock(self.root), None, None, None
         self.host_tried, self.gpu_at, self.gpu_values = None, None, {}
         self.told = {}  # kind -> when it was last said
@@ -1257,6 +1420,7 @@ class Recorder:
         if counters is not None:
             counters.update(self.gpu_values)
             self.source = counters.get("source")
+            self.why = counters.get("why") or {}  # (what is not measured and why: said, never shown as 0 bytes)
             found = sample(self.before, counters, self.host_cpus)
             self.before = counters
             if found is not None:
@@ -1271,9 +1435,8 @@ class Recorder:
             self.cost = 0.0
         self.series.write(found)
         self.latest = found
-        self.spark.append([found["t"], found.get("cpu"), found.get("mem"),
-                           (found.get("rd") or 0) + (found.get("wr") or 0),
-                           (found.get("rx") or 0) + (found.get("tx") or 0)])
+        self.spark.append([found["t"], found.get("cpu"), found.get("mem"), pair_sum(found, "rd", "wr"),
+                           pair_sum(found, "rx", "tx")])
         del self.spark[:-SPARK]
         started, ended = self.assessor.feed(found)
         load_started, load_ended = self.load.feed(found)
@@ -1304,6 +1467,7 @@ class Recorder:
             **{key: self.header.get(key) for key in ("run", "name", "agent", "workspace", "kind", "mcp_name",
                                                      "helper_of", "backend")},
             "updated": int(self.clock()), "interval": self.interval, "source": self.source, "sample": self.latest,
+            "unmeasured": self.why,
             "warnings": list(self.assessor.active.values()) + self.load.shown(), "spark": self.spark,
             "collector": {"cpu_seconds": round(self.spent, 4), "seconds": round(self.clock() - self.cost_from, 1)}})
 
@@ -1442,6 +1606,7 @@ TEXT_KEYS = ("run", "name", "agent", "workspace", "kind", "mcp_name", "helper_of
              "started", "lead", "source", "project")
 NUMBER_LIMIT = 1e15         # no measurement is larger (bytes, microseconds of a window), none is negative
 POSITIVE_KEYS = ("dt", "n", "interval")  # what others are divided by or weighted with
+NOT_MEASURED_KEYS = frozenset((*TEXT_KEYS, "mcp_servers", "values", "limits"))  # (clean_record: no number kept there)
 
 
 def measured(key, value):
@@ -1452,12 +1617,31 @@ def measured(key, value):
     return value
 
 
-def clean_record(data):
+NUMBER_TYPES, TEXT_TYPE = frozenset((int, float)), frozenset((str,))
+
+
+def plain_numbers(data):
+    """Every key of the dict DATA a text of at most 40 characters and every value one measured() keeps - a sample
+    or a rollup as the writer writes it, nearly every line of a series - checked at C speed: clean_record keeps it
+    whole. (A week's minutes of a few runs are 90 000 records of 25 numbers each: clean_record's loop over them was
+    more than half of stats usage's time.) The largest and smallest value bound every one that is no nan (a nan
+    first makes max() nan, which fails), the sum is finite only without nan among bounded values."""
+    values = data.values()
+    return (set(map(type, values)) <= NUMBER_TYPES and set(map(type, data)) == TEXT_TYPE and max(map(len, data)) <= 40
+            and min(values) >= 0 and max(values) <= NUMBER_LIMIT and math.isfinite(sum(values))
+            and 0 not in [data.get(key) for key in POSITIVE_KEYS])
+
+
+def clean_record(data, keys=None):
     """A line of a series as data: its numbers (measured()), a few known texts (TEXT_KEYS: texts only - a number
     under one of them is left out, what reads "name" or "agent" gets a text or nothing), the values of a warning;
-    None if it is none."""
+    None if it is none. KEYS (a dict, one per file read): a sample's keys taken from it, one copy of each name for
+    all the file's samples (json.loads makes each line's own: 34 names of ~50 bytes per sample, more than half of
+    what a week's minutes of a run held)."""
     if not isinstance(data, dict):
         return None
+    if 0 < len(data) <= 80 and not data.keys() & NOT_MEASURED_KEYS and plain_numbers(data):
+        return dict(data) if keys is None else dict(zip(map(keys.setdefault, data, data), data.values()))
     found = {}
     for key, value in list(data.items())[:80]:
         if not isinstance(key, str) or len(key) > 40:
@@ -1504,6 +1688,7 @@ def read_series(path, since=None, limit=READ_LIMIT, samples_since=None):
     except (OSError, EOFError, gzip.BadGzipFile):
         return header, samples, events
     first = max(value for value in (since, samples_since, float("-inf")) if value is not None)
+    keys = {}  # (clean_record: one copy of each name of this file's samples)
     for line in data.split(b"\n"):
         if not line or len(line) > LINE_LIMIT:
             continue
@@ -1512,7 +1697,7 @@ def read_series(path, since=None, limit=READ_LIMIT, samples_since=None):
             if when is not None and when < first:
                 continue
         try:
-            record = clean_record(json.loads(line))
+            record = clean_record(json.loads(line), keys)
         except (ValueError, RecursionError):
             continue
         if record is None:
@@ -1568,7 +1753,7 @@ def summarise(samples, interval=INTERVAL):
     found = {"seconds": 0.0, "cpu_seconds": 0.0, "cpu_avg": 0.0, "cpu_max": 0.0, "mem_avg": 0, "mem_max": 0,
              "mem_lim": 0, "cpu_lim": 0, "read": 0, "written": 0, "received": 0, "sent": 0, "pids_max": 0,
              "idle_seconds": 0.0, "idle_memory": 0, "oom": 0, "throttled_seconds": 0.0, "io_pressure_max": 0.0,
-             "first": None, "last": None, "self_cpu_seconds": 0.0,
+             "first": None, "last": None, "self_cpu_seconds": 0.0, "io_measured": False, "net_measured": False,
              "at_limit": {resource: 0.0 for resource in AT_LIMIT_KEYS}}
     memory_seconds = idle_memory = 0.0
     for entry in samples:
@@ -1584,6 +1769,9 @@ def summarise(samples, interval=INTERVAL):
         found["cpu_lim"] = number(entry.get("cpu_lim")) or found["cpu_lim"]
         for key, out in (("rd", "read"), ("wr", "written"), ("rx", "received"), ("tx", "sent")):
             found[out] += int((number(entry.get(key)) or 0) * dt)
+        # (a total of 0 bytes is one only where something was measured: "io_measured", "net_measured")
+        found["io_measured"] = found["io_measured"] or pair_sum(entry, "rd", "wr") is not None
+        found["net_measured"] = found["net_measured"] or pair_sum(entry, "rx", "tx") is not None
         found["pids_max"] = max(found["pids_max"], int(number(entry.get("pids_max")) or number(entry.get("pids")) or 0))
         found["oom"] += int(number(entry.get("oom")) or 0)
         found["throttled_seconds"] += (number(entry.get("thr")) or 0) / 100 * dt
@@ -1612,18 +1800,21 @@ def summarise(samples, interval=INTERVAL):
 
 def downsample(samples, points=SERIES_POINTS):
     """[[t, cpu, mem, io bytes/s, net bytes/s], ...] of SAMPLES, at most POINTS (averages of neighbours; memory at
-    its highest)."""
-    rows = [[int(e["t"]), number(e.get("cpu")) or 0.0, number(e.get("mem")) or 0,
-             (number(e.get("rd")) or 0) + (number(e.get("wr")) or 0),
-             (number(e.get("rx")) or 0) + (number(e.get("tx")) or 0)] for e in samples]
-    if len(rows) <= points:
-        return rows
-    size, out = len(rows) / points, []
-    for index in range(points):
-        chunk = rows[int(index * size):max(int((index + 1) * size), int(index * size) + 1)]
-        out.append([chunk[-1][0], round(sum(r[1] for r in chunk) / len(chunk), 3), max(r[2] for r in chunk),
-                    int(sum(r[3] for r in chunk) / len(chunk)), int(sum(r[4] for r in chunk) / len(chunk))])
-    return out
+    its highest; io and net None where they were not measured)."""
+    rows = [[int(e["t"]), number(e.get("cpu")) or 0.0, number(e.get("mem")) or 0, pair_sum(e, "rd", "wr"),
+             pair_sum(e, "rx", "tx")] for e in samples]
+    return downsample_rows(rows, points)
+
+
+def mean_measured(values):
+    """The average of VALUES that are measured (not None), as an int; None when none is."""
+    found = [value for value in values if value is not None]
+    return int(sum(found) / len(found)) if found else None
+
+
+def add_measured(first, second):
+    """FIRST + SECOND where either is measured, else None (disk or network of several runs)."""
+    return None if first is None and second is None else (first or 0) + (second or 0)
 
 
 def host_downsample(samples, points=SERIES_POINTS):
@@ -1752,6 +1943,8 @@ def usage(since_text="7d", by="project", project=None, series=False, now=None, f
             row["series"] = downsample(samples)
             row["detail"] = detail(samples, DETAIL_KEYS, since, now)
         rows.append(row)
+        # (a run's samples let go before the next run is read: they were held beside it, two runs at once)
+        header = samples = events = None
     attribute(rows)
     if project:
         wanted = os.path.realpath(os.path.expanduser(project))
@@ -1762,8 +1955,11 @@ def usage(since_text="7d", by="project", project=None, series=False, now=None, f
         group = groups.setdefault(key, {"key": key, "runs": 0, "seconds": 0.0, "cpu_seconds": 0.0, "cpu_max": 0.0,
                                         "mem_max": 0, "memory_seconds": 0.0, "read": 0, "written": 0, "received": 0,
                                         "sent": 0, "warnings": 0, "idle_seconds": 0.0, "oom": 0,
+                                        "io_measured": False, "net_measured": False,
                                         "at_limit": {resource: 0.0 for resource in AT_LIMIT_KEYS}})
         group["runs"] += 1
+        group["io_measured"] = group["io_measured"] or row["io_measured"]
+        group["net_measured"] = group["net_measured"] or row["net_measured"]
         for name in ("seconds", "cpu_seconds", "read", "written", "received", "sent", "idle_seconds", "oom"):
             group[name] += row[name]
         group["memory_seconds"] += row["mem_avg"] * row["seconds"]
@@ -1823,11 +2019,11 @@ def merge_series(series_list):
     slots = {}
     for rows in series_list:
         for t, cpu, mem, io, net in rows:
-            slot = slots.setdefault(t, [t, 0.0, 0, 0, 0])
+            slot = slots.setdefault(t, [t, 0.0, 0, None, None])
             slot[1] = round(slot[1] + cpu, 3)
             slot[2] += mem
-            slot[3] += io
-            slot[4] += net
+            slot[3] = add_measured(slot[3], io)
+            slot[4] = add_measured(slot[4], net)
     return downsample_rows(sorted(slots.values()))
 
 
@@ -1838,7 +2034,7 @@ def downsample_rows(rows, points=SERIES_POINTS):
     for index in range(points):
         chunk = rows[int(index * size):max(int((index + 1) * size), int(index * size) + 1)]
         out.append([chunk[-1][0], round(sum(r[1] for r in chunk) / len(chunk), 3), max(r[2] for r in chunk),
-                    int(sum(r[3] for r in chunk) / len(chunk)), int(sum(r[4] for r in chunk) / len(chunk))])
+                    mean_measured(r[3] for r in chunk), mean_measured(r[4] for r in chunk)])
     return out
 
 
@@ -1902,8 +2098,9 @@ def live_record(run, root=None, now=None):
             cleaned["level"] = KINDS[cleaned["kind"]][0]
             found["warnings"].append(cleaned)
     for row in (data.get("spark") or [])[-SPARK:] if isinstance(data.get("spark"), list) else []:
-        if isinstance(row, list) and len(row) == 5:
-            found["spark"].append([number(value) or 0 for value in row])
+        if isinstance(row, list) and len(row) == 5:  # (disk and network: None where they are not measured)
+            found["spark"].append([number(value) or 0 for value in row[:3]] + [number(value) for value in row[3:]])
+    found["unmeasured"] = unmeasured_of(data.get("unmeasured"))
     collector = data.get("collector") if isinstance(data.get("collector"), dict) else {}
     found["collector"] = {key: number(collector.get(key)) for key in ("cpu_seconds", "seconds")}
     return found
@@ -1938,14 +2135,20 @@ def measure_live(records, interval=1.0, sleep=time.sleep, proc=PROC, root=CGROUP
     stats_before = podman_stats(podman) if remote and podman is not None else ""
     if first or stats_before:
         sleep(interval)
+    why = {}
     for run, (top, cgroup, pid, before) in first.items():
-        found[run] = sample(before, cgroup_counters(top, cgroup, pid, proc))
+        after = cgroup_counters(top, cgroup, pid, proc)
+        found[run], why[run] = sample(before, after), (after or {}).get("why")
     if stats_before:
         stats_after = podman_stats(podman)
         for record in remote:
             prefix = f"{record.get('pod') or 'agent-' + record['run']}-"
-            found[record["run"]] = sample(stats_counters(stats_before, prefix), stats_counters(stats_after, prefix))
-    return {run: value for run, value in found.items() if value is not None}
+            after = stats_counters(stats_after, prefix)
+            found[record["run"]] = sample(stats_counters(stats_before, prefix), after)
+            why[record["run"]] = (after or {}).get("why")
+    # (what is not measured and why: under "unmeasured" of the sample, top_rows takes it out)
+    return {run: {**value, **({"unmeasured": unmeasured_of(why[run])} if unmeasured_of(why.get(run)) else {})}
+            for run, value in found.items() if value is not None}
 
 
 def top_rows(records, now=None, root=None, measure=True, sleep=time.sleep, podman=None):
@@ -1961,10 +2164,10 @@ def top_rows(records, now=None, root=None, measure=True, sleep=time.sleep, podma
                "mcp_servers": [s for s in record.get("mcp_servers") or [] if isinstance(s, str)],
                "helper_of": record.get("helper_of") if isinstance(record.get("helper_of"), str) else None,
                "backend": record.get("backend"), "orphaned": record.get("orphaned") is True,
-               "sample": {}, "warnings": [], "spark": [], "source": None, "first": 0, "last": 0}
+               "sample": {}, "warnings": [], "spark": [], "source": None, "first": 0, "last": 0, "unmeasured": {}}
         if live is not None:
             row.update(sample=live["sample"], warnings=live["warnings"], spark=live["spark"], source=live["source"],
-                       collector=live["collector"], interval=live["interval"])
+                       collector=live["collector"], interval=live["interval"], unmeasured=live["unmeasured"])
         else:
             missing.append(record)
         rows.append(row)
@@ -1973,6 +2176,7 @@ def top_rows(records, now=None, root=None, measure=True, sleep=time.sleep, podma
         for row in rows:
             if row["run"] in measured:
                 row["sample"], row["source"] = measured[row["run"]], "measured"
+                row["unmeasured"] = row["sample"].pop("unmeasured", {})
     attribute(rows)
     for row in rows:
         row.pop("first", None)
@@ -2032,8 +2236,11 @@ def top_table(rows, host):
         cpu = f"{s['cpu']:.2f} {s.get('cpu_pct', 0):.0f}%" if s.get("cpu") is not None else "-"
         mem = f"{gib_text(s.get('mem'))}/{gib_text(s['mem_lim'])} GiB" if s.get("mem_lim") else \
             f"{gib_text(s.get('mem'))} GiB" if s.get("mem") is not None else "-"
-        io = f"{size_text(s.get('rd'))}/{size_text(s.get('wr'))}" if s.get("rd") is not None else "-"
-        net = f"{size_text(s.get('rx'))}/{size_text(s.get('tx'))}" if s.get("rx") is not None else "-"
+        why = row.get("unmeasured") or {}
+        io = f"{size_text(s.get('rd'))}/{size_text(s.get('wr'))}" if s.get("rd") is not None else \
+            "not measured" if why.get("io") else "-"
+        net = f"{size_text(s.get('rx'))}/{size_text(s.get('tx'))}" if s.get("rx") is not None else \
+            "not measured" if why.get("net") else "-"
         warnings = ", ".join(t.style(printable(w["kind"]), "warn") for w in row["warnings"]) or ""
         table.append([name, project, printable(row.get("agent") or "-"), cpu, mem, io, net, str(s.get("pids", "-")),
                       warnings])
@@ -2044,6 +2251,12 @@ def top_table(rows, host):
         for warning in row["warnings"]:
             if warning.get("advice"):
                 lines.append(f"  {t.style(printable(row['name']), 'warn')}: {printable(warning['advice'], 400)}")
+    for row in rows:  # (what is not measured: why, once per run - the cell says "not measured")
+        for key, word in (("io", "disk IO"), ("net", "network")):
+            if (row.get("unmeasured") or {}).get(key) and (row["sample"] or {}).get("rd" if key == "io" else "rx") \
+                    is None:
+                lines.append(t.style(f"  {printable(row['name'])}: {word} {printable(row['unmeasured'][key], 300)}",
+                                     "muted"))
     return "\n".join(lines)
 
 
@@ -2077,8 +2290,13 @@ def top_data(project=None, sort="cpu", measure=True, sleep=time.sleep):
 
 
 def on_host(host, argv, out=print, err=None):
-    """`sandbox-ai ARGV` on host HOST (sandbox-ai hosts): its output; its exit status."""
-    status, stdout, stderr = module("hosts").run_reached(host, argv, timeout=120)
+    """`sandbox-ai ARGV` on host HOST (sandbox-ai hosts): its output; its exit status. A host that is not one of
+    `sandbox-ai hosts` (hosts.argv's ValueError) is said in one line, status 1 - a traceback before (cli review r1)."""
+    try:
+        status, stdout, stderr = module("hosts").run_reached(host, argv, timeout=120)
+    except ValueError as exc:
+        print(f"sandbox-ai {argv[0] if argv else 'top'}: {exc}", file=err or sys.stderr)
+        return 1
     if stdout:
         out(stdout.rstrip("\n"))
     if stderr:
@@ -2217,8 +2435,10 @@ def usage_text(data):
         t.grid(["RUNS", "CPU-H", "CPUS avg/max", "GiB avg/max", "DISK read/written", "NET in/out", "WARN", by],
                [[group["runs"], f"{group['cpu_seconds'] / 3600:.2f}", f"{group['cpu_avg']:g}/{group['cpu_max']:g}",
                  f"{gib_text(group['mem_avg'])}/{gib_text(group['mem_max'])}",
-                 f"{size_text(group['read'])}/{size_text(group['written'])}",
-                 f"{size_text(group['received'])}/{size_text(group['sent'])}",
+                 f"{size_text(group['read'])}/{size_text(group['written'])}" if group.get("io_measured", True)
+                 else "not measured",
+                 f"{size_text(group['received'])}/{size_text(group['sent'])}" if group.get("net_measured", True)
+                 else "not measured",
                  t.style(str(group["warnings"]), "warn") if group["warnings"] else "-", key_shown(group["key"])]
                 for group in data["groups"]], right=(0, 1, 2, 3, 4, 5, 6), out=lines.append)
     if data["top"]:

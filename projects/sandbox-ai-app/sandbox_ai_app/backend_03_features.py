@@ -2437,7 +2437,7 @@ class SandboxAIFeatures:
         if isinstance(refused, dict) and refused.get("code") == "workspace-changes":
             raise WorkspaceChanged(printable_text(str(refused.get("error") or ""))[:1500], [
                 f"{printable(str(item.get('path')))[:300]} ({printable(str(item.get('change')))[:20]})"
-                for item in refused.get("changes") or [] if isinstance(item, dict)][:50])
+                for item in refused.get("changes") or [] if isinstance(item, dict)][:50], refused.get("digest"))
         structured = live_refused(status, out, err)  # (what fixes it: live_fixes offers it, then attaches again)
         if live_offers(structured):
             raise structured
@@ -2470,7 +2470,8 @@ class SandboxAIFeatures:
 
     def host_agent_restart(self, host, start, accept=False):
         """`sandbox-ai kits restart-agent START --json` on HOST: its agent started again inside the running sandbox
-        (ACCEPT: although its start files changed in the workspace; refused without: WorkspaceChanged)."""
+        (ACCEPT: although its start files changed in the workspace - the refusal's digest: only those -; refused
+        without: WorkspaceChanged)."""
         return self.kits_live(host, restart_agent_args(start, accept=accept))
 
     def kits_live(self, host, args):
@@ -2497,7 +2498,7 @@ class SandboxAIFeatures:
         if isinstance(refused, dict) and refused.get("code") == "workspace-changes":
             raise WorkspaceChanged(printable_text(str(refused.get("error") or ""))[:1500], [
                 f"{printable(str(item.get('path')))[:300]} ({printable(str(item.get('change')))[:20]})"
-                for item in refused.get("changes") or [] if isinstance(item, dict)][:50])
+                for item in refused.get("changes") or [] if isinstance(item, dict)][:50], refused.get("digest"))
         structured = live_refused(status, out, err)  # (paused, a restart, a plugin's hooks to review: live_fixes)
         if live_offers(structured):
             raise structured

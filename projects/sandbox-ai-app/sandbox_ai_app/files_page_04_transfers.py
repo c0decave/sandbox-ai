@@ -229,7 +229,7 @@ class FilesPageTransfersMixin:
                             list=", ".join(printable(path) for path in changed[:20]) + (" …" if len(changed) > 20
                                                                                        else "")))
         lines += [printable(r.kept) for r in done if r.kept]
-        lines += [printable(problem) for problem in problems]
+        failed = [printable(problem) for problem in problems]  # (said first, in the error colour: say_report)
         # (out of a sandbox's folder: whatever was copied; else what came from a sandbox's folder met in it)
         risky = [path for r in done for path in (r.risky if copied_out else files.risky(r.agent_paths))]
         # (wherever bits were dropped: out of a sandbox's folder, or from a remote system into one)
@@ -246,9 +246,7 @@ class FilesPageTransfersMixin:
                          "executable on the host.", list=listed)
             lines.append(warning)
             warn(self, tr("Files that run or configure tools"), warning)
-        self.message.setText("\n".join(lines))
-        self.last_report = lines
-        return lines
+        return self.say_report(lines, failed)
 
     # -- the old page's copies: the sandbox pane and a host folder chosen in a dialog --
 

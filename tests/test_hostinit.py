@@ -311,7 +311,9 @@ def test_a_start_on_a_host_without_catatonit_is_told_before_anything_is_made(tmp
     assert refused.returncode != 0 and host.stopped_at() is None, refused.stderr[-800:]
     assert "MCP server files needs an init process as its PID 1" in text
     assert "its init binary catatonit is not installed here" in text and "install" in text
-    assert not any(call[:1] == ["run"] or "create" in call[:2] for call in host.calls())  # (nothing was started)
+    made = [call for call in host.calls() if (call[:1] == ["run"] or "create" in call[:2])
+            and not any(str(part).startswith("sandbox-ai-lookup-") for part in call)]
+    assert not made, made  # (nothing of the start was made; the throwaway host lookup runs during the checks: perf start p2)
     there = host.run("claude", "--mcp", "files")  # (the tests' hosts have it: live_fakes)
     assert "needs an init process" not in there.stderr and host.stopped_at() is not None, there.stderr[-800:]
     assert host.run("mcp", "stop", "files").returncode == 0  # (the server that start started: ended)

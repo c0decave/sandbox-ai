@@ -93,6 +93,7 @@ Angeboten wird:
 | **Ein Veröffentlichungs-Login** | Für `--publish KIND`: Token als `KIND_TOKEN` abgelegt, Login hinzugefügt; als SECURITY benannt: der Agent kann in Ihrem Namen veröffentlichen. |
 | **Ein fehlendes MCP-Image** | Erneut mit seinem Digest gezogen (genau das Image eines signierten Katalogs). Ein unsigniert hinzugefügtes oder von einer Projektdatei genanntes heißt UNSIGNED; in `high` und `paranoid` nur mit seinem Befehl gezeigt. |
 | **Ein fehlender `--mount`-Ordner** | Leer angelegt, 0700, mit den Ordnern darüber: `sandbox-ai folder create -- DIR`. |
+| **Ein `--state-dir`, der nicht privat ist** | Nur für Sie gemacht: `chmod 700 -- DIR` (das HOME des Agenten ist 0700). |
 
 Einzelheiten der Angebote:
 
@@ -765,7 +766,7 @@ nie erreicht, ein Ziel außerhalb der Freigabeliste wird nicht erreicht, der Fun
 
 Ein Preset ist ein fertiges Setup zum Starten: Optionen des Launchers, MCP-Server, ein Regelwerk und eine erste Aufgabe für den Agenten, mit Platzhaltern für das, was nur Sie wissen (ein Ordner, ein Port, ein Gerät).
 
-- Die Kommandozeile gewinnt gegen das Preset; Projektdatei, Voreinstellungen, Sicherheitsmodus und die Richtlinie des Administrators gelten wie immer.
+- Reihenfolge: Projektdatei < Preset < Kommandozeile - die Optionen des Presets gewinnen gegen die Ihrer Projektdatei (`--memory 2g` in `.sandbox-ai.json`, `--memory 3g` im Preset: 3g), die Kommandozeile gewinnt gegen beide; Voreinstellungen, Sicherheitsmodus und die Richtlinie des Administrators gelten wie immer.
 - Der `--mode` eines Presets ist eine Untergrenze: Er hebt einen laxeren Modus an, senkt aber nie einen strengeren aus Projektdatei oder Voreinstellungen (ein selbst getipptes `--mode` gewinnt).
 
 ```bash

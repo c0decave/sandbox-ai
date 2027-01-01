@@ -2808,4 +2808,5 @@ TEXTS = {
     '{path} lies in a folder sandboxes can write: an agent there could change what a preset of it starts with. Read presets from it all the same?': '{path} on kansiossa, johon hiekkalaatikot voivat kirjoittaa: siellä oleva agentti voisi muuttaa sitä, millä sen pohja käynnistyy. Luetaanko pohjat siitä silti?',
     'Read from it': 'Lue siitä',
     '{path}  ({count} presets; sandboxes can write it: read as you chose)': '{path}  ({count} pohjaa; hiekkalaatikot voivat kirjoittaa siihen: luetaan valintasi mukaan)',
+    'Not measured: podman stats gives no network figures for this run.': 'Ei mitattu: podman stats ei anna tälle ajolle verkkolukuja.',
 }

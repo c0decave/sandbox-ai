@@ -57,6 +57,7 @@ class FilesPageFrameMixin:
         self.local = files.Root("/", label=tr("This machine"), sandbox=False)
         self.ranges = files.subordinate_ranges()
         self.message = plain_label(selectable=True, log="files")
+        self.message.notice_once = True  # (a result's error colour holds until the page says something else: say_report)
         # Copied or cut items (Ctrl+C, Ctrl+X), what is dragged now, the editors and dialogs open.
         self.clipboard, self.drag, self.editors, self.dialogs = None, None, [], []
         # While a drag of this window goes on: what the status line says of what other programs get of it (DRAG_NOTE),
@@ -773,12 +774,26 @@ class FilesPageFrameMixin:
         else:
             base = current if current not in notes.values() else self.before_listing
         report = "\n".join(self.last_report)
+        # (the report given back keeps its error colour: say_report)
+        level = getattr(self, "report_level", None) if base and base == report else None
         if text is None:
-            self.message.setText(base)
+            widgets.set_notice(self.message, base, level) if level else self.message.setText(base)
         elif base and base == report:
-            self.message.setText(f"{base}\n{text}")
+            widgets.set_notice(self.message, f"{base}\n{text}", level) if level else \
+                self.message.setText(f"{base}\n{text}")
         else:
             self.message.setText(text)
+
+    def say_report(self, lines, problems=()):
+        """A job's result in the status line (and last_report): LINES (what was done), PROBLEMS (what failed, each a
+        line of LINES or not) first and in the error colour - the user 2026-12-16: the real error first, highlighted
+        (a delete, a change of permissions or owners, a copy said "1 file(s) ... deleted." and the failure below it,
+        in the plain colour)."""
+        problems = [str(problem) for problem in problems if str(problem or "").strip()]
+        shown = [*problems, *(line for line in lines if line not in problems)]
+        self.last_report, self.report_level = shown, "error" if problems else None
+        widgets.set_notice(self.message, "\n".join(shown), self.report_level)
+        return shown
 
     def refresh_panes(self, pane=None, select=()):
         """List both panes again; SELECT (names) in PANE once its listing is shown."""

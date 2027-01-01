@@ -7,8 +7,8 @@ seconds (10 minutes; seconds not measured count as below). One warning per episo
 resource was below for CLEAR seconds (5 minutes), or at once when its limit was raised or taken away; a new episode
 warns again. At PHONE (95 %), by the same rule, a second warning that goes to the phone channels too (sandbox-ai
 notify, event "limits") - once per episode. Each warning names the command that raises the limit for the rest of
-the run (sandbox-ai limits RUN --memory 12g): a suggestion, the human chooses the value; nothing here ever changes
-a limit.
+the run (sandbox-ai limits RUN --memory 12g), of a kept start for its later starts too (... --keep): a suggestion,
+the human chooses the value; nothing here ever changes a limit.
 
 The system monitor's collector (monitor.Recorder) feeds it its samples - no second collector: the cgroup's numbers
 (memory.current less inactive_file, memory.swap.current, cpu.stat; memory.pressure shown beside them) where the
@@ -122,8 +122,9 @@ class LoadWatch:
     under way; shown(): one per resource (the 95 % one where both are)."""
 
     def __init__(self, run, name=None, window=WINDOW, share=SHARE, clear=CLEAR, host_cpus=None,
-                 levels=(WARN, PHONE)):
+                 levels=(WARN, PHONE), keep=False):
         self.run, self.name = str(run), str(name or run)
+        self.keep = bool(keep)  # a kept start: its command keeps the limit for its later starts too (limits --keep)
         self.window, self.share, self.levels = float(window), float(share), tuple(levels)
         self.clear = min(float(clear), self.window / 2)
         self.host_cpus = host_cpus
@@ -157,9 +158,10 @@ class LoadWatch:
                 f"{minutes_text(seconds)} of the last {minutes_text(self.window)}"
                 + (f"; memory pressure {values['pressure']:g} %" if "pressure" in values else ""))
         if wanted is not None:
-            advice = (f"raise its {word} limit: sandbox-ai limits {self.run} {OPTIONS[resource]} {wanted} (for the "
-                      f"rest of the run; you choose the value), or run fewer things at once in it")
-            argv = ["limits", self.run, OPTIONS[resource], wanted]
+            argv = ["limits", self.run, OPTIONS[resource], wanted, *(["--keep"] if self.keep else [])]
+            advice = (f"raise its {word} limit: sandbox-ai {' '.join(argv)} ("
+                      + ("--keep: its later starts too" if self.keep else "for the rest of the run")
+                      + "; you choose the value), or run fewer things at once in it")
         else:
             advice = "no more CPUs to give: run fewer things at once in it, or give its host more CPUs"
             argv = None

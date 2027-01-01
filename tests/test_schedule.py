@@ -454,7 +454,7 @@ def test_launchd_plist(tmp_path):
                                           tmp_path / "tick.log"))
     assert data["Label"] == "ai.sandbox-ai.schedule" and data["StartInterval"] == 60 and data["RunAtLoad"] is True
     assert data["AbandonProcessGroup"] is True and data["ProgramArguments"][-2:] == ["schedule", "tick"]
-    assert data["EnvironmentVariables"] == {"PATH": "/opt/homebrew/bin:/usr/bin"}
+    assert data["EnvironmentVariables"] == {"PATH": "/opt/homebrew/bin:/usr/bin", **S.xdg_folders()}
 
 
 def test_enable_and_disable_without_installing_anything_real(home, monkeypatch):

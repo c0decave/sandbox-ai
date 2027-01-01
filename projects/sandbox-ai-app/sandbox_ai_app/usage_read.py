@@ -5,7 +5,9 @@ usage_view's."""
 from __future__ import annotations
 
 import json
+import subprocess
 
+from . import applog
 from .files import printable_text
 from .i18n import tr
 
@@ -57,12 +59,32 @@ def read_timeout(servers=False, poll=False):
     return (POLL_SECONDS if poll else READ_SECONDS) + (LIST_SECONDS if servers else 0) + 15
 
 
+def here(sai):
+    """(status, out, err) of `sandbox-ai llm limits --json` on this machine, run in this process: sandbox-ai's own
+    limits module with the arguments the command takes (limits.show: what `llm limits` does without --poll,
+    llm.show_limits) - the same answer without a Python start every minute for the header's indicator (0.07 s of a
+    core and 23 MiB each time, also with no account: perf app-start p2). None - the command itself then - with a
+    runner of the tests, or a sandbox-ai whose module cannot do it (an older one)."""
+    if getattr(sai, "run", None) is not subprocess.run:
+        return None
+    said = []
+    try:
+        limits = sai.module("limits")
+        status = limits.show(limits.parser().parse_args(["--json"]), out=said.append)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - the command itself then (and it says what is wrong)
+        applog.swallowed("usage_read", "here: the command itself then", exc)
+        return None
+    if not said or not isinstance(status, int) or isinstance(status, bool):
+        return None
+    return status, "".join(f"{line}\n" for line in said), ""
+
+
 def read(sai, host, servers=False, poll=False):
     """(runs in a thread) `sandbox-ai llm limits --json` on HOST, and with SERVERS the LLM servers registered there
     (those that have no limits yet are told how to get some). POLL: `--poll --json`: the providers the user allowed are
     asked first (it takes seconds: the network), "report" is what the poll said of each."""
-    result = sai.host_run(host, "llm", "limits", *(("--poll",) if poll else ()), "--json",
-                          timeout=POLL_SECONDS if poll else READ_SECONDS)
+    result = (here(sai) if host == "local" and not poll else None) or sai.host_run(
+        host, "llm", "limits", *(("--poll",) if poll else ()), "--json", timeout=POLL_SECONDS if poll else READ_SECONDS)
     status, out, err = result
     too_old = sai.too_old_text(host, result, ("llm", "limits"))
     if too_old:  # (a host from before the limits: its usage text is not for the human)

@@ -663,7 +663,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.91"
+__version__ = "0.2.92"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -994,3 +994,12 @@ if __name__ == "__main__":
         print(SteadyStream.fitted(marked(f"agent-sandbox: {shown}", sys.stderr, error=True), sys.stderr),
               file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        # Ctrl+C before the agent ran or between the start's steps (its host lookup, the MCP servers, the pod): one
+        # line, never Python's traceback; each step's clean-up ran on the way out. Ended by SIGINT, as a shell
+        # knows it (130 there; a loop around the command stops too).
+        with contextlib.suppress(Exception):  # (standard error closed: the end by SIGINT still comes)
+            print("agent-sandbox: interrupted (Ctrl+C)", file=sys.stderr, flush=True)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
+        sys.exit(128 + signal.SIGINT)

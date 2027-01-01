@@ -325,6 +325,8 @@ def export_definition(name, definition, run=None, where="the project's mcp_serve
 def network_of(definition):
     """{"network", "vpn", "options"}: where the server may connect, as its definition says (a command server: its
     egress options)."""
+    if m.is_remote(definition):  # (no network of its own: its relay on the host reaches its URL alone)
+        return {"network": "remote", "vpn": None, "options": []}
     if "image" in definition or "rootfs" in definition:
         # (the parts of your network it may reach too: as mcp add takes them)
         return {"network": definition.get("network", "none"), "vpn": definition.get("vpn"),
@@ -342,7 +344,8 @@ NETWORK_WORDS = {"full": "egress-all (what its session may reach, asks for the r
                  "internet": "internet (the whole internet, not your LAN)",
                  "allowlist": "allowlist (only its catalog entry's hosts)", "lan": "lan (the internet and your LAN)",
                  "none": "offline", "offline": "offline",
-                 "the start's rules": "its command's own options (the sandbox's rules)"}
+                 "the start's rules": "its command's own options (the sandbox's rules)",
+                 "remote": "none of its own (its relay reaches its URL alone, over https)"}
 
 
 def network_text(network):
@@ -360,12 +363,17 @@ def export_text(document):
     if document.get("image"):
         image = document["image"]
         lines.append(f"  image: {image['ref']}" + (f" ({size_text(image['size'])})" if image.get("size") else ""))
+    if document["kind"] == "remote" and m.is_remote(document.get("definition")):
+        remote = m.remote_module()
+        lines.append(f"  {remote.label(document['definition'])}")
+        lines.append(f"  network: {remote.network_text(document['definition'])}")
     for secret in document["secrets"]:
         lines.append(f"  variable {secret['variable']}: " + (f"the secret {secret['secret']}" if secret["from"] ==
                                                             "secret" else "the environment, else the secret of its name"))
     for path in document["paths"]:
         lines.append(f"  folder {path_label(path)}")
-    lines.append("  " + network_text(document["network"]))
+    if document["kind"] != "remote":
+        lines.append("  " + network_text(document["network"]))
     lines.append("  (sandbox-ai mcp export --json: the document; sandbox-ai mcp copy: to another host)")
     return "\n".join(lines)
 
@@ -675,8 +683,24 @@ def plan_remote(plan, document, name, here):
     remote = m.remote_module()
     plan.update(how="definition", definition=definition, network=network_of(definition),
                 login=bool(remote.needs_login(definition) or remote.needs_key(definition)))
+    sharing = m.login_sharing(name)
+    if sharing:
+        # (review 0.2.92 mcp r2: `mcp add` refused it, the import took it - w_gh beside w-gh: "an API key, kept", the
+        # relay sent w-gh's key to w_gh's URL)
+        problem(plan, "name", f"{name} would share its login with the remote server {sharing[0]} of {here} (their "
+                              "names differ only in '-', '_' or capitals)", "--as NEWNAME")
     plan["copied"].append(f"its URL: {remote.label(definition)}")
-    if plan["login"]:
+    old = m.read_config()[1].get(name) if plan["replace"] else None
+    before, after = remote.key_host(old), remote.key_host(definition)
+    kept = False
+    if before is not None and before != after:
+        with contextlib.suppress(OSError, ValueError):
+            kept = remote.key_value(name) is not None
+    if kept:  # (review 0.2.92 mcp r3: the key of the one replaced went to the new URL's host)
+        plan["notes"].append(f"the API key {here} keeps for {name} at {before[0]} is deleted: it is never sent to "
+                             f"{after[0] if after else 'another host'} (keep its key there: sandbox-ai mcp login "
+                             f"{name})")
+    elif plan["login"]:
         plan["notes"].append(f"its {'API key' if remote.needs_key(definition) else 'login'} is {here}'s own (never "
                              "copied): " + ("kept" if remote.needs_key(definition) else "log in") + " for it once it "
                              "is there")
@@ -1010,7 +1034,9 @@ def apply_import(plan, out=print, fetch=None):
         m.pull_image(definition["image"], name, out)
     if "image" in definition or "rootfs" in definition:
         m.create_mounts(definition, out, name)
-    m.write_definition(name, definition)
+    said = m.write_definition(name, definition)
+    if said:
+        out(said)
     m.LOG.info("mcp", f"{name} imported ({plan['kind']}, from {plan['from_name']}"
                + (", replacing the one there" if plan["replace"] else "") + ")")
     return definition

@@ -26,6 +26,7 @@ import time
 HERE = Path(__file__).resolve().parent
 _modules = {}
 WINDOW = 3600  # seconds: without a NAME, the starts that ended this long ago at most
+HOSTS_AT_ONCE = 8  # --hosts: hosts asked side by side (as hosts list asks them)
 
 
 def module(name):
@@ -255,16 +256,21 @@ def other_hosts(ask=None):
     """{host: {"ended": [...]} | {"error": text}}: `sandbox-ai why --json` of each host in the hosts list (over SSH;
     ASK(name) for the tests)."""
     hosts = starts().module("hosts")
-    found = {}
-    for entry in hosts.entries():
-        if entry.get("kind") == "local":
-            continue
+    names = [entry["name"] for entry in hosts.entries() if entry.get("kind") != "local"]
+
+    def one(name):
         try:
-            answer = (ask or (lambda name: hosts.run_json(name, ["why", "--json"], timeout=60)))(entry["name"])
-            found[entry["name"]] = {"ended": [row for row in answer.get("ended") or [] if isinstance(row, dict)]}
+            answer = (ask or (lambda name: hosts.run_json(name, ["why", "--json"], timeout=60)))(name)
+            return {"ended": [row for row in answer.get("ended") or [] if isinstance(row, dict)]}
         except Exception as exc:  # noqa: BLE001 - a host that does not answer is said so
-            found[entry["name"]] = {"error": str(exc)[:300]}
-    return found
+            return {"error": str(exc)[:300]}
+    if len(names) < 2:
+        return {name: one(name) for name in names}
+    # The hosts asked side by side (performance round 0.2.92, remote: 3 hosts 100 ms away, 2.9 -> 1.0 s; each waited
+    # for the one before), the answer in the list's order as before.
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(min(HOSTS_AT_ONCE, len(names))) as pool:
+        return dict(zip(names, pool.map(one, names)))
 
 
 def main(argv, out=print):

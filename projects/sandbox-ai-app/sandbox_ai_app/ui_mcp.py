@@ -1558,8 +1558,9 @@ class McpPage(QWidget):
         token = TOKEN_NOT_SET.search(out + err) if status != 0 and again is not None else None
         if token and self.keep_token(host, token[1], token[2], again):
             return
-        if status != 0:
-            warn(self, title, (out + err).strip())
+        if status != 0:  # (a refusal printed as JSON, nothing to fix: its words, never the JSON - app2 r3)
+            refused = live_fixes.refusal(result=(status, out, err))
+            warn(self, title, printable_text(str(refused)) if refused is not None else (out + err).strip())
         elif not quiet:  # for a start: what it says (JSON: its message)
             try:
                 said = json.loads(out).get("message") or out

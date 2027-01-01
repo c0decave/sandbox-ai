@@ -190,6 +190,11 @@ def firejail_command(before, nested=False, shutdown=False):
         command.append("--deterministic-exit-code")
     if shutdown and "--deterministic-shutdown" in help_text:
         command.append("--deterministic-shutdown")
+    if "--keep-var-tmp" in help_text and "--writable-var" in help_text:
+        # The container's /var/tmp, sized by --tmp-size as /tmp is: Firejail's own has no size (half the machine's
+        # memory), and files there ran into the memory limit instead (review 0.2.92 launcher r2, G1). --writable-var:
+        # else Firejail remounts /var read-only, the kept /var/tmp too (the rest of /var is the read-only image's).
+        command += ["--writable-var", "--keep-var-tmp"]
     for private in (LOG_DIR, VNC_DIR, PROXY_DIR, PROXY_RUN, PUSH_CHECK_DIR, CONTROL_DIR, MCP_UPSTREAM_DIR,
                     VM_CONTROL_DIR, PACKAGES_DIR):
         if private.is_dir():
@@ -292,88 +297,6 @@ def tmux_options_again(options=TMUX_OWN_OPTIONS, first=TMUX_OPTION_INDEX):
 TMUX_ATTACH_OPTIONS = ("set-option", "-so", TMUX_OPTIONS_MARK, "1", ";", *tmux_options_again())
 
 
-# A session's end, for the host (in TMUX_DIR, the session's tmux/ folder there): AGENT_EXIT, written by the agent's
-# tmux window when the agent exits ("STATUS SECONDS-SINCE-THE-EPOCH"), and TMUX_ENDED, written by the guard once the
-# tmux session is gone ({"status": the agent's exit status or null, "seconds": how long the agent ran or null}).
-# Written inside the sandbox: the host reads them as the sandbox's word (sessions.tmux_ended), never as more.
-AGENT_EXIT = f"{TMUX_DIR}/agent-exit"
-TMUX_ENDED = f"{TMUX_DIR}/ended"
-RECORD_END = "--internal-record-end"
-AGENT_EXIT_ARG = "--internal-agent-exit"
-AGENT_EXIT_FORM = LazyRegex(rb"([0-9]{1,10}) ([0-9]{1,12})[ \t\r\n]*")
-AGENT_EXIT_LIMIT = 64  # bytes of the agent's exit file read
-
-
-def read_agent_exit(path):
-    """(status, seconds since the epoch) of the agent's exit file PATH, or None. The folder is the agent's to write
-    (security check 2026-12-13, R2): a named pipe there is not opened for reading (the guard waited for a writer for ever
-    and the sandbox never ended: O_NONBLOCK, regular files only), a link is not followed, at most AGENT_EXIT_LIMIT bytes
-    are read, and only "NUMBER NUMBER" counts. What it says is still the agent's word: any status can be written there."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
-    except (OSError, ValueError):
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        data = os.read(fd, AGENT_EXIT_LIMIT + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    found = AGENT_EXIT_FORM.fullmatch(data) if len(data) <= AGENT_EXIT_LIMIT else None
-    return (int(found.group(1)), int(found.group(2))) if found else None
-
-
-def replace_file(path, content):
-    """CONTENT (text) as the file PATH, whatever the agent left there (a named pipe, a file it holds open, a link): written
-    to a file of its own made here (O_EXCL, never opened by name twice) and renamed over PATH, which a rename replaces
-    without opening it. False when that cannot be (a folder there)."""
-    directory = os.path.dirname(path) or "."
-    for number in range(100):
-        temporary = os.path.join(directory, f".{os.path.basename(path)}.{os.getpid()}.{number}.{os.urandom(4).hex()}")
-        try:
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            break
-        except FileExistsError:
-            continue
-        except OSError:
-            return False
-    else:
-        return False
-    try:
-        with os.fdopen(fd, "w") as stream:
-            stream.write(content)
-        os.replace(temporary, path)
-        return True
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
-        return False
-
-
-def write_agent_exit(status, at, path=AGENT_EXIT):
-    """--internal-agent-exit STATUS AT [PATH]: the agent's window says how the agent ended (read_agent_exit reads it) - by
-    replace_file, so that a named pipe left there by the agent does not hold the window's script for ever."""
-    if not re.fullmatch(r"[0-9]{1,10}", str(status)) or not re.fullmatch(r"[0-9]{1,12}", str(at)):
-        return 2
-    return 0 if replace_file(path, f"{status} {at}") else 1
-
-
-def record_end(begun, exit_path=AGENT_EXIT, ended_path=TMUX_ENDED, out=None):
-    """--internal-record-end BEGUN [EXIT [ENDED]]: the guard's account of the end for the host - the agent's exit status and
-    how long it ran (read_agent_exit; BEGUN: when the session began, seconds since the epoch) - written as TMUX_ENDED
-    (replace_file) and printed as "STATUS SECONDS" ("null null" without one) for the guard's note."""
-    found = read_agent_exit(exit_path) if re.fullmatch(r"[0-9]{1,12}", str(begun)) else None
-    status, seconds = (found[0], found[1] - int(begun)) if found and found[1] >= int(begun) else (None, None)
-    document = json.dumps({"status": status, "seconds": seconds}) + "\n"
-    replace_file(ended_path, document)
-    print(f"{'null' if status is None else status} {'null' if seconds is None else seconds}", file=out or sys.stdout)
-    return 0
-
-
-
-
 COMPANION_SESSION = "agent-{agent}"  # agent_sandbox.COMPANION_TAB_SESSION, agents_live.TMUX_SESSION
 # Bytes of the arguments of the guard's tmux command at most as they are (tmux takes 16 KiB in one command, its
 # MAX_IMSGSIZE, less its headers; kept well below): longer, the agents' windows read their commands from the
@@ -430,40 +353,6 @@ def agent_end_note(program):
             f'printf "{text}" {name} "$agent_status" "$((agent_ended - agent_begun))"; '
             "while tmux list-windows -F '#{window_name}' 2>/dev/null | grep -qx shell; do "
             "read -r -t 2 _ && break; done; fi; fi")
-
-
-EXCLUSIVE_TTY = "--internal-exclusive-tty"
-
-
-def exclusive_shell():
-    """The command line of the human's shell window when its pty is made exclusive (shells_exclusive): bash behind
-    exclusive_window."""
-    return shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", EXCLUSIVE_TTY, "--", "bash"])
-
-
-def exclusive_window(arguments, execute=None, ioctl=fcntl.ioctl, out=None):
-    """--internal-exclusive-tty [--] COMMAND ...: TIOCEXCL on the terminal this window runs on (standard input), then
-    COMMAND in this process's place. Never a refusal to start: a window whose terminal cannot be made exclusive says so
-    on it, and runs. 127 / 126 when COMMAND cannot be started, 2 for no command."""
-    out = out or sys.stderr
-    arguments = list(arguments)
-    if arguments[:1] == ["--"]:
-        arguments.pop(0)
-    if not arguments:
-        print(f"agent-sandbox: no command; usage: {EXCLUSIVE_TTY} [--] COMMAND [ARGUMENT]...", file=out)
-        return 2
-    try:
-        tty = os.isatty(0)
-    except OSError:
-        tty = False
-    if tty and not exclusive_tty(0, ioctl):
-        print("agent-sandbox: this window's terminal could not be made exclusive: the agent may open it", file=out)
-    try:
-        (execute or os.execvp)(arguments[0], arguments)
-    except OSError as exc:
-        print(f"agent-sandbox: {printable_text(arguments[0], 200)}: {exc.strerror or exc}", file=out)
-        return 127 if isinstance(exc, FileNotFoundError) else 126
-    return 0
 
 
 def tmux_command(command, detached=False, sealed=None, companions=(), confine=False, exclusive=False):
@@ -2181,3 +2070,29 @@ class WebSocketUsage:
                           reported=spend_reported(found, self.origin, target))
         self.count += 1
         return self.billing == "api" and self.meter.refusal(self.billing) is not None
+
+
+# The kernel's OOM kills in the sandbox's cgroup, for the launcher outside where it cannot read that cgroup itself
+# (macOS: podman machine's VM; --podman-url: another host): a count, in the control directory, once the agent ended.
+OOM_FILE = "oom-kills.txt"
+OWN_CGROUP = Path("/sys/fs/cgroup")
+
+
+def record_oom_kills(cgroup=OWN_CGROUP, control=None):
+    """The processes the kernel's OOM killer ended in CGROUP (memory.events oom_kill: the container's own cgroup, as
+    PID 1 sees it; the agent's processes are its first pick, oom_first) written to CONTROL/OOM_FILE (default: the
+    run's control directory, which the agent cannot see) when there were any - never through a link. The count; 0
+    when none or the cgroup cannot be read (Bubblewrap without a cgroup of its own: the launcher's watch counts)."""
+    try:
+        text = (Path(cgroup) / "memory.events").read_text()
+    except OSError:
+        return 0
+    count = next((int(value) for key, _, value in (line.partition(" ") for line in text.splitlines())
+                  if key == "oom_kill" and value.strip().isdigit()), 0)
+    if count > 0:
+        with contextlib.suppress(OSError):
+            fd = os.open(Path(CONTROL_DIR if control is None else control) / OOM_FILE,
+                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w") as stream:  # (agent_sandbox.oom_at_end says it, endcause names the cause)
+                stream.write(f"{count}\n")
+    return count

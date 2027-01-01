@@ -845,7 +845,8 @@ def test_dead_master_is_left_for_a_connection_of_its_own(mux):
     assert mux["log"].read_text().splitlines() == ["master", "shared"]
     mux["mode"].write_text("dead")
     assert h.run("ct1", ["list"], timeout=10)[:2] == (0, "ran list\n")
-    assert mux["log"].read_text().splitlines()[2:] == ["-O check", "shared", "-O stop", "own"]
+    # (no -O check first: the master carried a command just now - hosts.MASTER_TRUSTED, performance round 0.2.92)
+    assert mux["log"].read_text().splitlines()[2:] == ["shared", "-O stop", "own"]
     assert "-O exit" not in mux["log"].read_text(), "never ends the other sessions on that host"
     for mode, status in (("lost", 255), ("hang", 124)):
         mux["mode"].write_text("ok")

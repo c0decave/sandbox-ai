@@ -5,8 +5,9 @@
   sandbox-ai devices add [RUN] DEVICE           hand a host device to the running sandbox (as --device)
   sandbox-ai devices remove [RUN] DEVICE|ID     take it away again
   sandbox-ai devices scan [--json]              this machine's devices a sandbox could be given (read-only)
-  sandbox-ai limits [RUN] [--memory SIZE] [--cpus N] [--pids N]   change the running sandbox's limits
-  sandbox-ai limits [RUN] --show [--json]       the limits it runs with now (nothing changed, no root needed)
+  sandbox-ai limits [RUN] [--memory SIZE] [--cpus N] [--pids N] [--keep]   change the running sandbox's limits
+                                                (--keep: its later starts too - its kept start's saved options)
+  sandbox-ai limits [RUN] --show [--json]       the limits it runs with now, which of them are kept (nothing changed)
 
 DEVICE: a path under /dev, or usb:VENDOR:PRODUCT[:SERIAL] (the USB device's nodes, found through sysfs).
 RUN as for `sandbox-ai net` ($SANDBOX_AI_RUN; may be left out when only one sandbox runs). A device gets
@@ -20,7 +21,9 @@ How: nothing runs in the sandbox. A helper of your own user enters the sandbox's
 clones the device node there (open_tree) and mounts it into each of the sandbox's mount namespaces, the
 agent's under Firejail included (move_mount; Linux 5.2 or later). Limits go to the cgroup the start put them on
 (Podman: the agent container's own libpod-<id>.scope, not the pod's; Bubblewrap: its systemd scope):
-`systemctl --user set-property --runtime` for a systemd scope, else the cgroup files where delegated.
+`systemctl --user set-property --runtime` for a systemd scope, else the cgroup files where delegated - and to each
+cgroup below it down to the sandbox's own process that has limits of its own (crun's .../container leaf), which is
+what binds and what the agent sees; --show reads from there up.
 
 Standard library only.
 """
@@ -197,7 +200,10 @@ def sandbox_processes(record, proc=PROC, owned=None):
         if ns and ns not in mounts and (proc / str(pid) / "root" / "sandbox").is_dir() and \
                 namespace(proc, pid, "user") == own_user:
             mounts[ns] = pid
-    return {"pids": members, "mntns": mounts, "user": anchor, "cgroup": group, "limits": limits or group}
+    # "leaf": the anchor's own cgroup - with crun below the container's scope (.../libpod-<id>.scope/container), where
+    # crun puts --memory, --cpus and --pids-limit as well: what binds the agent and what it sees as /sys/fs/cgroup
+    return {"pids": members, "mntns": mounts, "user": anchor, "cgroup": group, "limits": limits or group,
+            "leaf": cgroup_path(proc, anchor) or limits or group}
 
 
 # --- the namespace helper (runs in a process of its own: setns needs a single thread) --------------
@@ -1622,7 +1628,27 @@ def set_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sand
     how = apply_limits(record, memory, cpus, pids, out, finder, runner, cgroup_root, swap=swap, room=room)
     if record.get("directory"):
         note_limits(record, memory, cpus, pids, swap=swap)
+    share_cpus(record, cpus, out)
     return how
+
+
+def share_cpus(record, cpus, out=print):
+    """A new CPU limit as a count for the tools of the shells started from now on (cpu_count.write_live: the
+    session directory's cpus.sh, read by /opt/toolchains/env.sh); said in one line - a process that runs keeps its
+    count. Nothing without --cpus or a session directory."""
+    session = record.get("session_dir")
+    if not cpus or not isinstance(session, str) or not session:
+        return
+    counts = module("cpu_count")
+    try:
+        written = counts.write_live(session, cpus)
+    except OSError as exc:
+        print(f"sandbox-ai limits: new shells keep the old CPU count: {exc.strerror or exc}", file=sys.stderr)
+        return
+    if written:
+        n = counts.count(cpus)
+        out(f"new shells: {f'{n} CPU' + ('s' if n != 1 else '') if n else 'no CPU count'}; running processes keep "
+            "their count")
 
 
 def apply_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sandbox_processes, runner=None,
@@ -1641,28 +1667,39 @@ def apply_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sa
     properties, files = limit_properties(memory, cpus, pids, swap=swap, kept_swap=kept_swap(record))
     if sys.platform == "darwin" and module("agent_sandbox").machine_record(record):
         return machine_set_limits(record, memory, cpus, pids, out=out, runner=runner, swap=swap, room=room)
-    group = limits_cgroup(record, finder)
+    group, below = limits_cgroups(record, finder)
     unit = group.rsplit("/", 1)[-1]
     runner = runner or subprocess.run
+    directory = cgroup_root / group.lstrip("/")
+    leaves = [cgroup_root / path.lstrip("/") for path in below]
+    how = None
     if unit.endswith((".scope", ".slice", ".service")) and shutil.which("systemctl"):
         result = runner(["systemctl", "--user", "set-property", "--runtime", unit, *properties],
                         capture_output=True, text=True, timeout=30)
-        if result.returncode == 0:
-            out(f"limits of {record.get('run')}: {' '.join(properties)} (systemd unit {unit}, until it ends)")
-            return "systemd"
-    directory = cgroup_root / group.lstrip("/")
+        how = "systemd" if result.returncode == 0 else None
     try:
-        for name, value in files.items():
-            if (directory / name).exists():
-                (directory / name).write_text(value)
+        if how is None:
+            for name, value in files.items():
+                if (directory / name).exists():
+                    (directory / name).write_text(value)
+        # (after the scope's: a leaf below it with limits of its own - crun's - gets the new ones too; cgroup v2
+        # takes a child's above its parent's, so the order never refuses a raise)
+        below_written = write_below(leaves, files)
     except OSError as exc:
-        error = ValueError(f"could not change the limits in {directory}: {exc.strerror} (the cgroup is not delegated "
+        where = directory if how is None else next((leaf for leaf in leaves if str(exc.filename or "").startswith(
+            str(leaf))), leaves[0] if leaves else directory)
+        error = ValueError(f"could not change the limits in {where}: {exc.strerror} (the cgroup is not delegated "
                            "to your user)")
         # (root writes them: asked on a terminal and run with sudo there; the block for the app and the web UI -
         # dead-end round R10: "is the cgroup delegated to you? a systemd user session does that" ended it)
-        error.fixes = [cgroup_root_fix(record, directory, files)] if exc.errno in (errno.EACCES, errno.EPERM) else []
+        error.fixes = [cgroup_root_fix(record, [directory, *leaves], files)] \
+            if exc.errno in (errno.EACCES, errno.EPERM) else []
         raise error from None
-    out(f"limits of {record.get('run')}: {', '.join(f'{k}={v}' for k, v in files.items())} (cgroup {directory})")
+    also = f"; {len(below_written)} files below it" if below_written else ""
+    if how == "systemd":
+        out(f"limits of {record.get('run')}: {' '.join(properties)} (systemd unit {unit}{also}, until it ends)")
+        return "systemd"
+    out(f"limits of {record.get('run')}: {', '.join(f'{k}={v}' for k, v in files.items())} (cgroup {directory}{also})")
     return "cgroup"
 
 
@@ -1682,27 +1719,139 @@ def limits_laxer(mode, memory=None, cpus=None, pids=None, swap=None):
 def cgroup_root_fix(record, directory, files):
     """The fix that writes the limits FILES ({name: value}) into the cgroup DIRECTORY of the run RECORD as root - for a
     cgroup that is not delegated to your user: one `sudo sh -c` line (its values are numbers or "max", its path the
-    run's cgroup), asked about on a terminal (fixes.with_root) and run there, where sudo asks for the password."""
+    run's cgroup), asked about on a terminal (fixes.with_root) and run there, where sudo asks for the password.
+    DIRECTORY may be a list: the scope and the cgroups below it down to the sandbox's leaf (limits_cgroups), each
+    written where it has the file."""
     fixes = module("fixes")
     import shlex
-    script = " && ".join(f"printf %s {shlex.quote(str(value))} > {shlex.quote(str(Path(directory) / name))}"
-                         for name, value in files.items())
+    directories = directory if isinstance(directory, list) else [directory]
+    script = " && ".join(
+        (f"printf %s {shlex.quote(str(value))} > {shlex.quote(str(Path(where) / name))}" if index == 0 else
+         f"{{ [ ! -e {shlex.quote(str(Path(where) / name))} ] || printf %s {shlex.quote(str(value))} > "
+         f"{shlex.quote(str(Path(where) / name))}; }}")
+        for index, where in enumerate(directories) for name, value in files.items())
     return fixes.fix("host", "cgroup-limits", f"the cgroup of {record.get('run')} is not delegated to your user",
                      "write the limits into it as root", [["sudo", "sh", "-c", script]], duration="seconds",
                      manual=fixes.ROOT_WHY)
 
 
+def limits_start(record):
+    """(key, data, sessions) of the kept start the run RECORD belongs to - its saved options are what its next start,
+    restart and resume use -, or (None, why, None) without one: a task without a kept start, an MCP server's sandbox,
+    a --no-keep start (never started again)."""
+    starts, run = module("starts"), record.get("run")
+    try:  # (by its run id only: a start that does not run has none, and is never this run)
+        entry = starts.find(run) if isinstance(run, str) and run else None
+    except ValueError:
+        entry = None
+    if entry is not None and entry.get("run") != run:
+        entry = None
+    if not entry or not entry.get("directory") or entry.get("kind") == "mcp":
+        return None, "it is no kept start (a task or an MCP server's sandbox): its limits hold until it ends", None
+    sessions = starts.module("sessions")
+    try:
+        data = sessions.load(entry["id"])
+    except (OSError, ValueError):
+        return None, "its kept start could not be read", None
+    if not sessions.keeps_home(data):
+        return None, "it was started with --no-keep: nothing starts it again", None
+    return entry["id"], data, sessions
+
+
+def kept_limits(found):
+    """{"memory": "12g", "swap", "cpus", "pids"}: the limits among the saved options of the kept start FOUND
+    (limits_start's), the ones its next start uses; {} without one."""
+    key, data, sessions = found
+    if key is None:
+        return {}
+    l = sessions.launcher()
+    kept = {}
+    for _action, option, value, _tokens in sessions.option_groups(l.canonical_options(list(data.get("options") or [])),
+                                                                   l.option_actions()):
+        if option in tuple(f"--{limit}" for limit in LIMIT_KEYS) and isinstance(value, str):
+            kept[option[2:]] = value
+    return kept
+
+
+def keep_limits(found, values, out=print):
+    """VALUES ({"memory": "12g", ...}, None: not given) into the saved options of the kept start FOUND (limits_start's)
+    as resume NAME --memory 12g keeps them: each replaces the one saved (none: no limit at its later starts too).
+    ValueError: not kept (the options do not go together, the session could not be read)."""
+    key, _data, sessions = found
+    given = [word for limit in LIMIT_KEYS if values.get(limit) is not None
+             for word in (f"--{limit}", str(values[limit]))]
+    with sessions.session_lock(key):
+        data = sessions.load(key)
+        options, _ = sessions.changed_options({**data, "name": sessions.display(key, data)}, given)
+        sessions.save(key, {**data, "options": options})
+    out(f"kept for its later starts: {' '.join(given)}")
+
+
+def kept_mark(key, saved, limits):
+    """What --show says of the limit KEY beside its value (LIMITS: current_limits'): "kept" when SAVED, the value
+    its later starts use, is the one it has now, else "later starts: SAVED"."""
+    live = limits.get(key)
+    try:
+        if saved == "none":
+            same = live is None
+        elif key in ("memory", "swap"):
+            same = isinstance(live, int) and int(bytes_of(saved)) == live
+        elif key == "cpus":
+            same = live is not None and abs(float(saved) - float(live)) < 0.001
+        else:
+            same = live is not None and int(saved) == int(live)
+    except (ValueError, TypeError, OverflowError):
+        same = False
+    return "kept" if same else f"later starts: {saved}"
+
+
+def limits_show(record, as_json=False, out=print):
+    """`limits RUN --show [--json]`: what it runs with now, and which of it its later starts keep (its kept start's
+    saved options). JSON: current_limits' with "keep" (it has a kept start: --keep can keep them) and "kept"."""
+    limits = current_limits(record)
+    found = limits_start(record)
+    kept = kept_limits(found)
+    if as_json:
+        out(json.dumps({**limits, "keep": found[0] is not None, "kept": kept}))
+        return 0
+    t = module("textout")  # (one field a line, the keys aligned - before: one line "memory 8g, swap none, ...")
+    t.section(f"limits of {shown(str(record.get('run')))}", out)
+    t.pairs([(label, (t.style(value, "muted") if value == "none" else value)
+              + (f" ({kept_mark(label, kept[label], limits)})" if label in kept else ""))
+             for label, value in limits_fields(limits)], out)
+    return 0
+
+
 def limits_set(record, args, out=print, read=None, terminal=None, run_command=None, running=None):
+    """`sandbox-ai limits RUN --memory ... [--keep]`: limits_change, and with --keep the values in the saved options
+    of its kept start too (keep_limits) - checked first: a run without one says so and changes nothing. The exit
+    status."""
+    values = {"memory": args.memory, "cpus": args.cpus, "pids": args.pids, "swap": args.swap}
+    found = limits_start(record) if getattr(args, "keep", False) else None
+    if found is not None and found[0] is None:
+        print(f"sandbox-ai limits: --keep: nothing to keep them in: {found[1]}", file=sys.stderr)
+        return 1
+    status = limits_change(record, values, out, read, terminal, run_command, running)
+    if status != 0 or found is None:
+        return status
+    try:
+        keep_limits(found, values, out)
+    except (ValueError, OSError) as exc:
+        print(f"sandbox-ai limits: set until it ends, not kept for its later starts: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def limits_change(record, values, out=print, read=None, terminal=None, run_command=None, running=None):
     """`sandbox-ai limits RUN --memory ...` with what stands in its way offered and done right here (dead-end round
     R10): a security mode whose cap the limits pass - its laxer mode, through `sandbox-ai mode RUN MODE` (which asks
     its own question), then the limits again; a cgroup not delegated to your user - written as root (sudo asks for
     the password); on a Mac a podman machine smaller than the limits - enlarged after a yes that names every sandbox
     its stop ends (No first, never by --fix), the start resumed and its limits set again. Without a terminal each
     refusal says its commands as fixes.refusal's block (the app and the web UI run it). RUNNING: net.running (tests).
-    The exit status."""
+    VALUES ({"memory", "cpus", "pids", "swap"}): what is set - a memory asked for is put in. The exit status."""
     net, fixes = module("net"), module("fixes")
     asked = fixes.on_terminal() if terminal is None else terminal
-    values = {"memory": args.memory, "cpus": args.cpus, "pids": args.pids, "swap": args.swap}
     room, name = [], str(record.get("start") or record.get("run") or "")
     given = [word for key in ("memory", "swap", "cpus", "pids") if values[key] is not None
              for word in (f"--{key}", str(values[key]))]
@@ -1805,7 +1954,36 @@ def limits_refused(record, error, given, out, asked, read=None, run_command=None
     out(f"limits of {record.get('run')}: {' '.join(given)} (written as root)")
     if record.get("directory"):
         note_limits(record, *limit_args(given))
+    share_cpus(record, limit_args(given)[1], out)
     return 0
+
+
+def restart_limits(record, words, read=None, terminal=None, run_command=None):
+    """WORDS (["--tmp-size", "6g"]): a limit a running sandbox keeps until its restart - the size of its /tmp and
+    /var/tmp tmpfs is set when they are mounted -, never ignored: checked as at a start, then its restart with it
+    (`resume NAME --restart --tmp-size SIZE`, kept for its later starts) offered on a terminal, else said in one line
+    with that command as the block the app and the web UI run. The exit status (1: not restarted)."""
+    fixes = module("fixes")
+    option, value = words
+    if not re.fullmatch(r"[1-9][0-9]{0,6}[kmgKMG]?", str(value)):
+        print(f"sandbox-ai limits: {option} expects a size such as 6g or 512m: {shown(str(value))}", file=sys.stderr)
+        return 1
+    found = limits_start(record)
+    if found[0] is None:
+        print(f"sandbox-ai limits: {option} {value}: a running sandbox keeps its /tmp size until it ends ("
+              f"{found[1].split(':')[0]}): start it anew with {option} {value}", file=sys.stderr)
+        return 1
+    name = found[2].display(found[0], found[1])
+    command = ["sandbox-ai", "resume", name, "--restart", option, str(value)]
+    what = f"{option} {value}: a running sandbox keeps its /tmp size until its restart"
+    asked = fixes.on_terminal() if terminal is None else terminal
+    if asked:
+        status = fixes.next_offered(f"restart {shown(name)} with {option} {value}", command, read, True, run_command)
+        if status is not None:
+            return status
+    item = fixes.fix("restart", name, what, f"restart it with {option} {value}", [command])
+    print(f"sandbox-ai limits: {fixes.refusal(what, [item], flag=None, again='run it', asked=asked)}", file=sys.stderr)
+    return 1
 
 
 def limit_args(given):
@@ -1934,11 +2112,43 @@ def machine_current_limits(record, runner=None):
 
 def limits_cgroup(record, finder=sandbox_processes):
     """The cgroup path ("/user.slice/...") the run's limits are on (sandbox_processes "limits"), or ValueError."""
-    found = finder(record)
-    group = (found or {}).get("limits") or (found or {}).get("cgroup")
+    return limits_cgroups(record, finder)[0]
+
+
+def limits_cgroups(record, finder=sandbox_processes):
+    """(the cgroup path the run's limits are on - sandbox_processes "limits" -, [the cgroups below it down to the
+    sandbox's own leaf]) or ValueError. crun (Podman with systemd) puts the container's processes into a cgroup below
+    its scope, .../libpod-<id>.scope/container, and the start's --memory, --cpus and --pids-limit on that leaf too:
+    a change of the scope alone left the leaf's - what binds and what the agent sees - as they were (user 2026-12-31:
+    32g set, 8g in the statistics and inside; crun 1.30, live in podman machine). Only the path to the sandbox's
+    oldest process: never a cgroup the agent made below it for containers of its own."""
+    found = finder(record) or {}
+    group = found.get("limits") or found.get("cgroup")
     if not group:
         raise ValueError("the sandbox's cgroup was not found (has it ended?)")
-    return group
+    leaf, below = str(found.get("leaf") or group), []
+    if leaf.startswith(group.rstrip("/") + "/"):
+        parts = leaf[len(group.rstrip("/")) + 1:].split("/")
+        below = [group.rstrip("/") + "/" + "/".join(parts[:index + 1]) for index in range(len(parts))]
+    return group, below
+
+
+def write_below(directories, files):
+    """FILES ({name: value}) into each cgroup of DIRECTORIES (limits_cgroups' below, as paths) that has a limit of
+    its own in that file: there it would bind as it was. One without (max) is left so: the limit above binds it. The
+    paths written; OSError as a write raises it."""
+    written = []
+    for directory in directories:
+        for name, value in files.items():
+            path = Path(directory) / name
+            try:
+                now = path.read_text().strip()
+            except OSError:
+                continue  # (that controller is not enabled there)
+            if not now.startswith("max"):
+                path.write_text(value)
+                written.append(str(path))
+    return written
 
 
 def cgroup_value(directory, name, cgroup_root=CGROUP_ROOT):
@@ -1964,12 +2174,18 @@ def cgroup_value(directory, name, cgroup_root=CGROUP_ROOT):
 
 def current_limits(record, finder=sandbox_processes, cgroup_root=CGROUP_ROOT):
     """{"memory": bytes, "memory_high": bytes, "cpus": float, "pids": int} the run has now (None: no limit), read
-    from the cgroup `limits` writes, and above it; nothing is changed. macOS: from podman inspect."""
+    from the sandbox's own cgroup (its leaf below the one `limits` writes, where crun makes one) up: the smallest on
+    the way binds; nothing is changed. macOS: from podman inspect."""
     if sys.platform == "darwin" and module("agent_sandbox").machine_record(record):
         return machine_current_limits(record)
-    directory = Path(cgroup_root) / limits_cgroup(record, finder).lstrip("/")
+    group, below = limits_cgroups(record, finder)
+    directory = Path(cgroup_root) / group.lstrip("/")
     if not directory.is_dir():
         raise ValueError(f"the sandbox's cgroup {directory} was not found (has it ended?)")
+    # From the sandbox's own leaf up (crun's .../libpod-<id>.scope/container has limits of its own): what binds its
+    # processes - as the memory watch and the monitor read it -, never the scope's alone (32g shown, 8g binding).
+    leaf = Path(cgroup_root) / below[-1].lstrip("/") if below else directory
+    directory = leaf if leaf.is_dir() else directory
     cpus = cgroup_value(directory, "cpu.max", cgroup_root)
     used = (read(directory / "memory.swap.current", 64) or b"").decode("ascii", "replace").strip()
     return {"memory": cgroup_value(directory, "memory.max", cgroup_root),
@@ -2036,7 +2252,14 @@ def main(argv, out=print, prog="devices", launcher=None):
                                  "new --memory brings as much swap, unless the run has a swap of its own)")
         parser.add_argument("-cu", "--cpus", metavar="N", help="e.g. 2 or 1.5; none: no limit")
         parser.add_argument("-pi", "--pids", metavar="N", help="processes and threads; none: no limit")
-        parser.add_argument("--show", action="store_true", help="show the limits the sandbox runs with now")
+        parser.add_argument("-ts", "--tmp-size", metavar="SIZE",
+                            help="the size of /tmp and /var/tmp: a running sandbox keeps it, its restart takes it "
+                                 "(resume NAME --restart --tmp-size SIZE, offered)")
+        parser.add_argument("--keep", action="store_true",
+                            help="also for its later starts: its next start, restart and resume use them (the saved "
+                                 "options of its kept start, as resume NAME --memory SIZE keeps them)")
+        parser.add_argument("--show", action="store_true", help="show the limits the sandbox runs with now (and which "
+                                                                "of them its later starts keep)")
         parser.add_argument("--json", action="store_true", help="with --show: as JSON")
     else:
         parser = argparse.ArgumentParser(prog="sandbox-ai devices", description=__doc__.split("\n\n")[0],
@@ -2057,24 +2280,21 @@ def main(argv, out=print, prog="devices", launcher=None):
                                      help="the result as one JSON object on standard output, with what fixes a node "
                                           "your user cannot open, or the refusal (for programs)")
     args = parser.parse_args(argv)
-    if prog == "limits" and args.show and (args.memory or args.cpus or args.pids or args.swap):
-        parser.error("--show changes nothing: give it without --memory, --swap, --cpus and --pids")
+    if prog == "limits" and args.show and (args.memory or args.cpus or args.pids or args.swap or args.tmp_size):
+        parser.error("--show changes nothing: give it without --memory, --swap, --cpus, --pids and --tmp-size")
     if prog == "limits" and args.json and not args.show:
         parser.error("--json goes with --show")
+    if prog == "limits" and args.keep and not (args.memory or args.cpus or args.pids or args.swap or args.tmp_size):
+        parser.error("--keep goes with --memory, --swap, --cpus, --pids or --tmp-size")
     try:
         if prog == "limits":
             record = net.choose(net.running(), args.run, command="limits")
             if args.show:
-                limits = current_limits(record)
-                if args.json:
-                    out(json.dumps(limits))
-                else:  # (one field a line, the keys aligned - before: one line "memory 8g, swap none, ...")
-                    t = module("textout")
-                    t.section(f"limits of {shown(str(record.get('run')))}", out)
-                    t.pairs([(label, t.style(value, "muted") if value == "none" else value)
-                             for label, value in limits_fields(limits)], out)
-                return 0
-            return limits_set(record, args, out=out)
+                return limits_show(record, args.json, out)
+            if args.tmp_size is None:
+                return limits_set(record, args, out=out)
+            status = limits_set(record, args, out=out) if args.memory or args.cpus or args.pids or args.swap else 0
+            return status or restart_limits(record, ["--tmp-size", args.tmp_size])
         if args.command == "scan":
             found = scan(launcher=launcher)
             out(json.dumps(found, indent=2) if args.json else "\n".join(scan_lines(found)))

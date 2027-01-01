@@ -1863,19 +1863,12 @@ def podman(podman_url=None):
 
 def user_bus(uid=None):
     """True if this user's systemd user session has its bus socket (rootless Podman's systemd cgroup manager needs
-    it): doctor's test, which sandbox-ai build's matches."""
-    global _doctor
-    if _doctor is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_doctor_for_images", HERE / "doctor.py")
-        with LOADING:  # published only once loaded: another thread never sees a half-made module
-            if _doctor is None:
-                loaded = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(loaded)
-                _doctor = loaded
-    return _doctor.user_bus(uid) is not None
-
-
-_doctor = None
+    it): doctor's test (doctor.user_bus), which sandbox-ai build's matches - doctor.py not loaded for it (10 ms and
+    1 MiB of every start's look at its image: performance round 0.2.92 start p2)."""
+    try:
+        return stat.S_ISSOCK(os.stat(f"/run/user/{os.getuid() if uid is None else uid}/bus").st_mode)
+    except OSError:
+        return False
 
 
 def inspect(name, podman_url=None, run=subprocess.run):
@@ -1909,44 +1902,12 @@ def agent_view(data, agent):
     table at its top level that has a row per agent (a dict whose keys are all agents, a tuple, list or set of
     agents) only AGENT's row. Comments and docstrings do not count, nor how the rest is spaced. DATA itself when it
     is not Python that can be read (then the whole file counts). The same for every Python version (the positions of
-    ast and tokenize only; nothing of how either prints)."""
-    import ast
-    import io
-    import tokenize
-    try:
-        text = data.decode("utf-8")
-        tree = ast.parse(text)
-        comments = [(token.start, token.end) for token in tokenize.generate_tokens(io.StringIO(text).readline)
-                    if token.type == tokenize.COMMENT]
-    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+    ast and tokenize only; nothing of how either prints). DATA is read once for every agent (agent_spans)."""
+    found = agent_spans(data)
+    if found is None:
         return data
-    lines = text.splitlines(keepends=True)
-
-    def column(line, offset):  # (ast counts UTF-8 bytes in a line, tokenize characters)
-        return len(lines[line - 1].encode("utf-8")[:offset].decode("utf-8", "replace"))
-
-    def span(first, last):
-        return ((first.lineno, column(first.lineno, first.col_offset)),
-                (last.end_lineno, column(last.end_lineno, last.end_col_offset)))
-
-    def agents(nodes):
-        return bool(nodes) and all(isinstance(node, ast.Constant) and node.value in AGENTS for node in nodes)
-    gone = list(comments)
-    for node in tree.body:
-        value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
-        if isinstance(value, ast.Dict) and agents(value.keys):
-            gone += [span(key, row) for key, row in zip(value.keys, value.values) if key.value != agent]
-        elif isinstance(value, (ast.Tuple, ast.List, ast.Set)) and agents(value.elts):
-            gone += [span(element, element) for element in value.elts if element.value != agent]
-    for node in ast.walk(tree):
-        body = getattr(node, "body", None) if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
-                                                                ast.ClassDef)) else None
-        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-                and isinstance(body[0].value.value, str):
-            gone.append(span(body[0], body[0]))
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line))
+    text, starts, gone, rows = found
+    gone = gone + [where for row, where in rows if row != agent]
     kept, at = [], 0
     for (line1, column1), (line2, column2) in sorted(gone):
         first, last = starts[line1 - 1] + column1, starts[line2 - 1] + column2
@@ -1962,10 +1923,64 @@ def agent_view(data, agent):
     return kept.encode("utf-8")
 
 
+_SPANS = {}  # agent_spans' reading of the last DATA (one: doctor, images and outdated hash every agent's image with it)
+
+
+def agent_spans(data):
+    """(text, the offset each line starts at, the spans of DATA's comments and docstrings, [(agent, span)] of its tables'
+    rows per agent) of the Python file DATA, None when it cannot be read: agent_view's reading of DATA, the same for
+    every agent - parsed (ast, tokenize) once per process, not once per agent's image (15 times for doctor, outdated
+    and images: a quarter of a second - performance round 0.2.92 cli p1)."""
+    if _SPANS.get("data") == data:
+        return _SPANS["found"]
+    import ast
+    import io
+    import tokenize
+    try:
+        text = data.decode("utf-8")
+        tree = ast.parse(text)
+        comments = [(token.start, token.end) for token in tokenize.generate_tokens(io.StringIO(text).readline)
+                    if token.type == tokenize.COMMENT]
+    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+        found = None
+    else:
+        lines = text.splitlines(keepends=True)
+
+        def column(line, offset):  # (ast counts UTF-8 bytes in a line, tokenize characters)
+            return len(lines[line - 1].encode("utf-8")[:offset].decode("utf-8", "replace"))
+
+        def span(first, last):
+            return ((first.lineno, column(first.lineno, first.col_offset)),
+                    (last.end_lineno, column(last.end_lineno, last.end_col_offset)))
+
+        def agents(nodes):
+            return bool(nodes) and all(isinstance(node, ast.Constant) and node.value in AGENTS for node in nodes)
+        gone, rows = list(comments), []
+        for node in tree.body:
+            value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+            if isinstance(value, ast.Dict) and agents(value.keys):
+                rows += [(key.value, span(key, row)) for key, row in zip(value.keys, value.values)]
+            elif isinstance(value, (ast.Tuple, ast.List, ast.Set)) and agents(value.elts):
+                rows += [(element.value, span(element, element)) for element in value.elts]
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None) if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                                                                    ast.ClassDef)) else None
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                gone.append(span(body[0], body[0]))
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line))
+        found = (text, starts, gone, rows)
+    _SPANS.clear()
+    _SPANS.update(data=data, found=found)
+    return found
+
+
 def build_hash(agent, root=None):
     """The SHA-256 of what sandbox-ai builds AGENT's image from: its Containerfile and each file of this folder it
     copies in (COPY without --from: a lock, the telemetry guard, a wrapper), each with its name - of a file with a
-    row per agent (AGENT_TABLES) what concerns AGENT (agent_view)."""
+    row per agent (AGENT_TABLES) what concerns AGENT (agent_view; the result kept for those bytes: kept_build_hash)."""
     root = Path(root) if root else HERE
     containerfile = root / f"Containerfile.{agent}"
     text = containerfile.read_bytes()
@@ -1976,28 +1991,133 @@ def build_hash(agent, root=None):
         words = line.split()
         if len(words) >= 3 and words[0].upper() == "COPY" and not any(w.startswith("--from") for w in words[1:]):
             copied += [w for w in words[1:-1] if not w.startswith("--")]
-    for name in sorted(set(copied)):
-        path = root / name
-        if re.fullmatch(r"[A-Za-z0-9._-]+", name) and path.is_file():
-            data = path.read_bytes()
-            digest.update(f"{name}\0".encode() + (agent_view(data, agent) if name in AGENT_TABLES else data) + b"\0")
+    files = [(name, (root / name).read_bytes()) for name in sorted(set(copied))
+             if re.fullmatch(r"[A-Za-z0-9._-]+", name) and (root / name).is_file()]
+    key = build_hash_key(agent, text, files) if any(name in AGENT_TABLES for name, _ in files) else None
+    found = kept_build_hash(key) if key else None
+    if found:
+        return found
+    for name, data in files:
+        digest.update(f"{name}\0".encode() + (agent_view(data, agent) if name in AGENT_TABLES else data) + b"\0")
+    if key:
+        keep_build_hash(key, digest.hexdigest())
     return digest.hexdigest()
+
+
+# build_hash where an agent's rows of AGENT_TABLES count, kept between processes ($XDG_CACHE_HOME/sandbox-ai/
+# build-hashes.json): agent_view's ast and tokenize took ~15 ms of CPU of every start's look at its image (in a thread,
+# under the GIL; a session's start looked twice - performance round 0.2.92 start p2). Kept by what it is made of: the
+# bytes of the Containerfile and of each file it copies, the agent, this file's own bytes (how it is reckoned) and the
+# Python - anything else is a new entry; BUILD_HASHES_KEPT at most, the newest. A file that is not ours, is writable by
+# others or has another shape counts as none; written whole or not at all; never an error.
+BUILD_HASHES_KEPT = 64
+_OWN_DIGEST = []
+
+
+def build_hash_key(agent, text, files):
+    """The key of build_hash(AGENT) for its Containerfile's bytes TEXT and FILES ([(name, bytes)] it copies)."""
+    if not _OWN_DIGEST:
+        _OWN_DIGEST.append(hashlib.sha256(Path(__file__).read_bytes()).digest())
+    digest = hashlib.sha256(_OWN_DIGEST[0] + f"\0{sys.version_info[:2]}\0{agent}\0".encode() + hashlib.sha256(text).digest())
+    for name, data in files:
+        digest.update(f"\0{name}\0".encode() + hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
+def build_hashes_path():
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sandbox-ai" / "build-hashes.json"
+
+
+def kept_build_hashes():
+    """{key: build hash} kept (build_hashes_path), {} when there is none that counts."""
+    try:
+        fd = os.open(build_hashes_path(), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022 or info.st_size > 1 << 16:
+            return {}
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            kept = json.loads(stream.read(1 << 16))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    finally:
+        os.close(fd)
+    hexed = re.compile(r"[0-9a-f]{64}")
+    return {key: value for key, value in kept.items() if isinstance(key, str) and isinstance(value, str)
+            and hexed.fullmatch(key) and hexed.fullmatch(value)} if isinstance(kept, dict) else {}
+
+
+def kept_build_hash(key):
+    return kept_build_hashes().get(key)
+
+
+def keep_build_hash(key, value):
+    """VALUE kept as build_hash KEY's (kept_build_hashes), with the newest others."""
+    with contextlib.suppress(OSError, ValueError):
+        kept = {k: v for k, v in kept_build_hashes().items() if k != key}
+        kept = dict(list(kept.items())[-(BUILD_HASHES_KEPT - 1):] + [(key, value)])
+        path = build_hashes_path()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".build-hashes-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(kept, stream)
+            os.replace(temporary, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
 
 
 def images(podman_url=None, run=subprocess.run):
     """[{agent, target, variant, image, present, id, created, size, agent_version, extended, extension_hash,
     built_hash, status, build_hash}] of the agents' images and the variants (image_row of each target)."""
-    own, bases = {}, {}
-    return [image_row(target, agent, podman_url, run, own, bases) for target, agent in targets()]
+    own, bases, rows = {}, {}, list(targets())
+    asked = inspected([image_name(target, agent) for target, agent in rows], podman_url, run)
+    return [image_row(target, agent, podman_url, run, own, bases, asked) for target, agent in rows]
 
 
-def image_row(target, agent, podman_url=None, run=subprocess.run, own=None, bases=None):
+INSPECT_AT_ONCE = 8  # podman image inspect asked at a time by a listing of every image (inspected)
+
+
+def inspected(names, podman_url=None, run=subprocess.run):
+    """{name: inspect(NAME) - its document or None, or the exception it raised} of NAMES, Podman asked for several at
+    once (INSPECT_AT_ONCE at a time): `sandbox-ai images` and `outdated` asked for the 15 agents' images one after the
+    other, each a podman process of its own (0.05-0.2 s each, through podman machine more - performance round 0.2.92
+    cli p1). The same calls, the same answers; image_row raises an exception where the call raised it."""
+    names = list(dict.fromkeys(names))
+    found, pending, lock = {}, iter(names), threading.Lock()
+
+    def asking():
+        while True:
+            with lock:
+                name = next(pending, None)
+            if name is None:
+                return
+            try:
+                found[name] = inspect(name, podman_url, run)
+            except Exception as exc:  # noqa: BLE001 - raised by image_row, in the listing's order
+                found[name] = exc
+
+    workers = [threading.Thread(target=asking, name="sandbox-ai image inspect", daemon=True)
+               for _ in range(min(INSPECT_AT_ONCE, len(names)))]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    return found
+
+
+def image_row(target, agent, podman_url=None, run=subprocess.run, own=None, bases=None, asked=None):
     """{agent, target, variant, image, present, id, created, size, agent_version, extended, extension_hash,
     built_hash, status, build_hash} of TARGET's image (AGENT's own, or a variant). STATUS: current, outdated (the
     extension changed since the build), base-changed (the base image was rebuilt since), rebuild (sandbox-ai's own
     Containerfile of the agent or a file it copies in changed since the build: BUILD_HASH_LABEL), invalid (the
     extension has errors), not-built. BUILD_HASH: "current", "changed", or None (built before 0.2.2: not known).
-    OWN ({agent: build_hash}) and BASES ({base image: id}): what a listing of several asked already (filled here)."""
+    OWN ({agent: build_hash}) and BASES ({base image: id}): what a listing of several asked already (filled here);
+    ASKED: inspected's answers of the listing."""
     own = {} if own is None else own
     bases = {} if bases is None else bases
     name = image_name(target, agent)
@@ -2014,7 +2134,9 @@ def image_row(target, agent, podman_url=None, run=subprocess.run, own=None, base
         extended, wanted, broken = True, None, True
         row["extension_error"] = str(exc)
     row.update(extended=extended, extension_hash=wanted)
-    data = inspect(name, podman_url, run)
+    data = asked[name] if asked is not None and name in asked else inspect(name, podman_url, run)
+    if isinstance(data, Exception):
+        raise data
     if data is None:
         row.update(present=False, built_hash=None, status="invalid" if broken else "not-built")
         return row

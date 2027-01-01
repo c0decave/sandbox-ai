@@ -1586,9 +1586,14 @@ def test_prefetch_image_check(scenario, tmp_path, monkeypatch):
         assert s.prefetch_image_check(a) is None and asked == []  # where nothing is asked, nothing is asked ahead
     else:
         s.prefetch_image_check(a)
-        again = s.prefetch_image_check(a)  # begun again: the earlier answer is dropped, not kept
+        again = s.prefetch_image_check(a)  # the same start again (validate after launch_once): asked once
         assert again and list(s._IMAGE_PREFETCH) == [again]
-        s.take_prefetched_image_check(a, a.image)
+        assert s.take_prefetched_image_check(a, a.image) is not None and len(asked) == 1
+        other = s.parse_args(["claude", "--workspace", str(tmp_path)])  # another start: the earlier answer is dropped
+        s.prefetch_image_check(a)
+        assert s.prefetch_image_check(other) == again and list(s._IMAGE_PREFETCH) == [again]
+        assert s.take_prefetched_image_check(a, a.image) is not None  # (the other start's answer: same command)
+        assert s.take_prefetched_image_check(other, other.image) is None
 
 
 def test_take_prefetched_image_check(scenario, tmp_path, monkeypatch):

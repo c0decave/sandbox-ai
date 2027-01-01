@@ -1452,7 +1452,8 @@ class ApiSettings:
         return self.json_of(params["host"], ["llm", "show", params["name"], "--json"], 30)
 
     def vpn_show(self, params, body):
-        return self.json_of(params["host"], ["vpn", "show", vpn_name(params["name"]), "--json"], 30)
+        # (a profile removed meanwhile: its refusal is said - it was shown as the profile's facts, ok false; r2 F5)
+        return self.live_json(params["host"], ["vpn", "show", vpn_name(params["name"]), "--json"], 30)
 
     VPN_SETTINGS = ("provider", "auth-secret", "account-secret", "auth-key-secret", "exit-node", "login-server",
                     "hostname", "exit-country", "bootstrap-timeout", "bootstrap-attempts", "bootstrap-stall")

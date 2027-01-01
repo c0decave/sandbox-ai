@@ -1,4 +1,4 @@
-# Part 3 of 5 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
+# Part 3 of 6 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
 # it and before the part after it, so that the names are the ones of mcp.py.
 def check_signature(entry, unsigned=False, out=print):
     """Refuse ENTRY unless its catalog is signed by a trusted MCP key (catalog_signature); UNSIGNED takes an
@@ -134,10 +134,7 @@ def add_remote(name, url=None, transport="http", login=True, client_id=None, sco
     # A login is kept as a secret named after the server in capitals, '-' as '_' (MCP_OAUTH_A_B, MCP_KEY_A_B): two
     # names that differ only so would share it - one's login overwritten by, its logout deleting, its relay sending
     # the other's (final review 0.2.91).
-    sharing = []
-    with contextlib.suppress(OSError, ValueError):  # (mcp.json not read: nothing to share a secret with)
-        sharing = sorted(other for other, definition in read_config()[1].items() if other != name
-                         and is_remote(definition) and R.key_secret(other) == R.key_secret(name))
+    sharing = login_sharing(name)
     if sharing:
         raise ValueError(f"{name} would share its login with the remote server {sharing[0]} (their names differ only "
                          f"in '-', '_' or capitals): give it another name, or remove {sharing[0]} first")
@@ -150,14 +147,27 @@ def add_remote(name, url=None, transport="http", login=True, client_id=None, sco
         problem = machine_module().unsupported(name, definition)
         if problem:
             raise machine_module().add_refusal(problem, name, fix=launcher().FIXES.fix)
-    write_definition(name, definition)
+    said = write_definition(name, definition)
     LOG.info("mcp", f"{name} added: {R.label(definition)}")
     out(f"sandbox-ai mcp: {name} added: {R.label(definition)}; " + R.network_text(definition))
+    if said:
+        out(said)
     if R.needs_key(definition) and (offer is None or offer(name) is None):
         out(f"sandbox-ai mcp: keep its API key once (typed, never shown): sandbox-ai mcp login {name}")
     elif R.needs_login(definition) and (offer is None or offer(name) is None):
         out(f"sandbox-ai mcp: log in to it once (your browser opens): sandbox-ai mcp login {name}")
     return definition
+
+
+def login_sharing(name):
+    """The remote servers of mcp.json other than NAME whose login is kept in NAME's secret (MCP_KEY_/MCP_OAUTH_ and the
+    name in capitals, '-' as '_'), sorted: `mcp add` and `mcp import` (copy, a session's copy or move) refuse NAME
+    then - one's login would be overwritten by, its logout delete, its relay send the other's."""
+    R = remote_module()
+    with contextlib.suppress(OSError, ValueError):  # (mcp.json not read: nothing to share a secret with)
+        return sorted(other for other, definition in read_config()[1].items() if other != name
+                      and is_remote(definition) and R.key_secret(other) == R.key_secret(name))
+    return []
 
 
 def remote_added(name, host=None, read=None, hosts=None, out=print):
@@ -446,12 +456,15 @@ def config_lock():
 
 def write_definition(name, definition):
     """DEFINITION as server NAME in the user's mcp.json, replaced in one step (under config_lock: the other servers'
-    definitions as they are now)."""
+    definitions as they are now). Returns what is said of it, or None: a remote server's API key kept for another
+    host than DEFINITION's is deleted first (mcp_remote.key_left_behind)."""
     import tempfile
     settle_exchange()  # (the old defaults first: what is written now is chosen)
     with config_lock():
         path, document = read_config()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        said = remote_module().key_left_behind(name, document.get(name), definition) \
+            if is_remote(document.get(name)) else None
         document[name] = definition
         fd, temporary = tempfile.mkstemp(prefix=".mcp-", dir=path.parent)
         try:
@@ -462,10 +475,14 @@ def write_definition(name, definition):
             with contextlib.suppress(OSError):
                 os.unlink(temporary)  # (a full disk: no .mcp-* file left beside it)
             raise
+    return said
 
 
 SET_KEYS = ("memory", "cpus", "pids", "tmp", "network", "mounts", "env", "vpn", "recommended", "tool_timeout",
             "allow_private", "allow_tcp", "allow_hosts", "tls_check")
+# What `mcp set` changes of a container, none of which a server reached at its endpoint has (set_definition).
+ENDPOINT_UNUSED = (("memory", "--memory"), ("cpus", "--cpus"), ("pids", "--pids"), ("tmp", "--tmp"),
+                   ("recommended", "--recommended"), ("mounts", "--mount"), ("env", "--env"), ("vpn", "--vpn"))
 
 
 def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
@@ -496,6 +513,15 @@ def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
     if old.get("endpoint") and (network_value(changes.get("network")) not in (None, "none") or
                                 any(changes.get(key) for key in OPENED_KEYS)):
         raise ValueError(endpoint_refusal(name, old, "--network, --allow-private, --allow-tcp and --allow-host"))
+    if old.get("endpoint"):
+        # (review 0.2.92 mcp r1: limits, folders, variables and a VPN were written into a remote or endpoint server's
+        # definition - "limits now 2g, 2 CPUs" - although no container of it runs to hold them; folders and variables
+        # said "add it again")
+        unused = [flag for key, flag in ENDPOINT_UNUSED if changes.get(key) not in (None, False, [], "")]
+        if unused:
+            raise ValueError(f"MCP server {name} is reached at its endpoint ({old.get('endpoint')}): it runs no "
+                             f"container here, so {', '.join(unused)} "
+                             f"{'do' if len(unused) > 1 else 'does'} not apply - only --tool-timeout can be set")
     new = json.loads(json.dumps(old))
     changes = dict(changes)
     if "tool_timeout" in changes:  # the agents' wait for one of its calls, for a server of either kind
@@ -690,7 +716,9 @@ def set_server(name, changes, stop_running=False, out=print, fetch=None, catalog
     write_definition(name, new)
     running = instances(name)
     result["running"] = running
-    text = f"MCP server {name}: {', '.join(changed)} set; limits now {limits_text(default_limits(new))}"
+    # (one reached at its endpoint runs no container: no limits to name - review 0.2.92 mcp r2)
+    text = f"MCP server {name}: {', '.join(changed)} set" + (
+        "" if new.get("endpoint") else f"; limits now {limits_text(default_limits(new))}")
     if "mounts" in changed:
         text += f"; folders now {folders_text(name, new) or 'none'}"
     if running and stop_running:
@@ -834,6 +862,7 @@ def config_file():
 
 
 _team = None  # (the folder it was loaded from, team.py)
+_team_source = None  # the function that gives team.py where the launcher loaded this module for its run
 
 
 def team_definitions():
@@ -842,6 +871,8 @@ def team_definitions():
     global _team
     try:
         with LOADING:
+            if _team is None and _team_source is not None:  # (the launcher's run: its starts.py's team.py)
+                _team = (HERE, _team_source())
             if _team is None or _team[0] != HERE:  # (team.py once per copy of this file: definitions() runs it each time)
                 spec = importlib.util.spec_from_file_location("team_for_mcp", HERE / "team.py")
                 module = importlib.util.module_from_spec(spec)
@@ -1027,7 +1058,13 @@ def status(name):
     """running: the supervisor of this server is alive (not a reused PID).
 
     Decided by the supervisor alone: the socket directory is writable by the
-    untrusted server, which could otherwise fake being stopped."""
+    untrusted server, which could otherwise fake being stopped. Once per server while a listing runs (read_once:
+    `mcp list` asked it of every server for the starts they serve, then again for each server's row)."""
+    return read_once(("status", str(name)), lambda: looked_up_status(name))
+
+
+def looked_up_status(name):
+    """status(NAME), looked up now."""
     state = load_state(name)
     cmdline = process_cmdline(state.get("pid"), state.get("pid_start"), PROC)
     directory = os.fsencode(str(socket_dir(name)))
@@ -1336,6 +1373,11 @@ def server_network(name, definition, vpn=None, vpn_module=None):
     a server that would reach the network outside that VPN: a VPN for a server without network, a server under
     Bubblewrap only, a profile that is no way out (vpn.egress_problem), a borrowed tunnel of a profile not lent."""
     l = launcher()
+    if vpn is not None and isinstance(definition, dict) and definition.get("endpoint"):
+        # (mcp start --vpn P of a remote server: "runs under Bubblewrap only ... add its Podman form" - review 0.2.92
+        # launcher r2, G3; as mcp set --vpn says it since mcp r1)
+        raise ValueError(f"MCP server {name} is reached at its endpoint ({definition['endpoint']}): it runs no "
+                         "container here, so --vpn does not apply - start it without --vpn")
     kind = server_kind(definition)
     reaches, own = network_of(definition)
     chosen = vpn if vpn is not None else own
@@ -1978,6 +2020,13 @@ def pull_again(name, image=None, out=print, present=None):
         if not isinstance(definition, dict):
             raise ValueError(f"Unknown MCP server: {name} (sandbox-ai mcp list)")
         image = definition.get("image")
+        if is_endpoint(definition) or not image_kind(definition):
+            # (review 0.2.92 mcp r1: a remote, endpoint or command server was told to be removed and added again,
+            # which a remote server of your URL cannot be - it has no image to pull)
+            out(f"sandbox-ai mcp: {name} has no image to pull (" + (
+                f"reached at its endpoint {definition.get('endpoint')}" if is_endpoint(definition)
+                else "a command server: no image of its own") + ")")
+            return 0
     if not re.fullmatch(r"[^\s@]{1,400}@sha256:[0-9a-f]{64}", str(image or "")):
         raise ValueError(f"MCP server {name}: its image {image or '(none)'} is not pinned by its digest - it is never "
                          f"pulled by this; add it again (sandbox-ai mcp remove {name} && sandbox-ai mcp add {name})")

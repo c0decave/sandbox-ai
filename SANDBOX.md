@@ -35,7 +35,7 @@
 | Module | Role |
 |---|---|
 | `sandbox/agent_sandbox.py`, `sandbox/launcher_NN_topic.py` | Host launcher (the file holds imports, the first constants and the loader of its parts, which it runs in its own namespace): options, policy, credentials, Podman/Bubblewrap commands |
-| `sandbox/runtime.py`, `sandbox/runtime_NN_topic.py` | Runs inside the sandbox (mounted there with its parts, which it runs in its own namespace, beside the small `mcp_bridge.py` and `agent_helpers.py`): bootstrap, guard, loggers, connection proxy, DNS stub, display, terminal relay (its two relays run from part 0, `runtime_00_terminal_relay.py`, alone), MCP ends |
+| `sandbox/runtime.py`, `sandbox/runtime_NN_topic.py` | Runs inside the sandbox (mounted there with its parts, which it runs in its own namespace, beside the small `mcp_bridge.py` and `agent_helpers.py`): bootstrap, guard, loggers, connection proxy, DNS stub, display, terminal relay (its two relays run from part 0, `runtime_00_terminal_relay.py`, alone), the tmux windows' helpers and Landlock (`runtime_23_windows_landlock.py`: the agent's confinement, its exit and the session's end run part 0 and it alone), MCP ends |
 | `sandbox/modes.py` | Security modes, from `lax` to `paranoid` |
 | `sandbox/rules_cmd.py` | `sandbox-ai rules` (check, show, reload) |
 | `sandbox/procinfo.py` | Processes of the host: `/proc` on Linux, `sysctl` and `libproc` on macOS |

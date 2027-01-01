@@ -84,6 +84,7 @@ def test_agents_swap_hands_its_answers_to_the_new_start(monkeypatch, tmp_path):
                                                                       "agent_args": [], "ready": True, "back": False})
     directory = sessions.session_dir("web")
     (directory / "home").mkdir(parents=True)
+    (directory / "home").chmod(0o700)  # (a session HOME is the agent's alone: launcher-r1 F8)
     sessions.save("web", {"agent": "claude", "options": [], "agent_args": [], "backend": "podman", "workspace": "/w",
                           "cwd": "/", "created": "2026-12-21T00:00:00Z", "pod": "agent-session-web", "name": "web"})
     monkeypatch.setattr(sessions, "resume", lambda name, **kw: resumed.append(kw) or 0)
@@ -98,6 +99,7 @@ def test_e2e_agents_swap_releases_again_what_the_last_run_released(tmp_path):
     host.add_image("localhost/codex-sandbox:latest")
     directory = host.home / ".local/state/sandbox-ai/sessions/web"
     (directory / "home").mkdir(parents=True)
+    (directory / "home").chmod(0o700)  # (a session HOME is the agent's alone: launcher-r1 F8)
     (directory / "session.json").write_text(json.dumps({
         "agent": "claude", "options": ["--backend", "podman", "--no-provider-defaults"], "agent_args": [],
         "backend": "podman", "workspace": str(host.workspace), "cwd": str(host.workspace),

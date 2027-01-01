@@ -934,7 +934,8 @@ def test_limits_shown_and_the_review_of_a_kept_home():
                "resume": (0, json.dumps(review), "")}
     s = backend.SandboxAI(runner=json_runner(calls, answers))
     assert s.limits_shown("claude-abc") == {"memory": 8 << 30, "memory_high": None, "cpus": 1.5, "pids": None,
-                                            "swap": None, "swap_used": None}  # (an answer without swap: 0.2.90)
+                                            "swap": None, "swap_used": None,  # (an answer without swap: 0.2.90)
+                                            "keep": None, "kept": {}}  # (nor keep: before 0.2.92)
     assert calls[-1][3:] == ["limits", "claude-abc", "--show", "--json"]
     s.limits_shown("web", "ct1")
     assert calls[-1][3:] == ["hosts", "run", "ct1", "--", "limits", "web", "--show", "--json"]

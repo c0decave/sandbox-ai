@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QGroupBox, QHBoxLay
                                QVBoxLayout, QWidget)
 
 from . import l10n
-from . import applog, backend, monitor_charts as mc, stop_keep, theme, widgets
+from . import applog, backend, monitor_charts as mc, said_fix, stop_keep, theme, widgets
 from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, host_label, on_host, valid_host
 from . import i18n
@@ -37,6 +37,7 @@ from .widgets import (ask_first, background, explanation, list_menu, outcome, pl
                       table, fill)
 
 INTERVAL_MS = 10000      # a look at what runs now (the collectors sample every 10 s)
+NO_SPEND_LOG = "no spend log of a run"  # (spend.find_run: the run made no model request through the proxy yet)
 HISTORY_MS = 60000       # the history at most this often
 READ_SECONDS = 60        # one look may take that long (SSH)
 USABLE_RUNS = 120        # the runs' list keeps at least this height (about six rows) when the usage section asks for room
@@ -61,6 +62,27 @@ WARNING_TITLES = {"memory": N_("memory near the limit"), "oom": N_("out of memor
                   "load-memory": N_("working at its memory limit"), "load-swap": N_("working at its swap limit"),
                   "load-cpu": N_("working at its CPU limit")}
 WARNING_TITLES.update({f"{kind}-95": WARNING_TITLES[kind] for kind in ("load-memory", "load-swap", "load-cpu")})
+
+
+# Why a run's disk IO or network is not measured (`sandbox-ai top`'s "unmeasured", monitor.py's texts): in the app's
+# words; another text (a newer sandbox-ai on a host) is shown as it came. Never 0 bytes for what nobody measured.
+UNMEASURED_TEXTS = {
+    "not measured: no io controller for the run's cgroup (systemd: Delegate=io for user@.service) and its processes' "
+    "/proc/PID/io cannot be read": N_("Not measured: this host gives the run's cgroup no io controller (systemd: "
+                                      "Delegate=io for user@.service) and its processes cannot be read."),
+    "not measured: its processes' /proc/PID/io cannot be read": N_("Not measured: its processes cannot be read."),
+    "not measured: the run has no network namespace of its own (its traffic is the host's)":
+        N_("Not measured: the run has no network of its own (its traffic is the host's)."),
+    "not measured: podman stats gives no network figures for this run's containers":
+        N_("Not measured: podman stats gives no network figures for this run."),
+}
+
+
+def unmeasured_text(row, key):
+    """Why KEY ("io", "net") of ROW is not measured, in words, or "" when it is (or nothing was said)."""
+    why = row.get("unmeasured") if isinstance(row.get("unmeasured"), dict) else {}
+    text = why.get(key) if isinstance(why.get(key), str) else ""
+    return tr(UNMEASURED_TEXTS[text]) if text in UNMEASURED_TEXTS else printable(text)
 
 
 def gib(value):
@@ -661,8 +683,17 @@ class MonitorPage(QWidget):
             data = json.loads(out) if status == 0 else None
         except (ValueError, RecursionError):
             data = None
+        if not isinstance(data, dict) and self.history is not None and self.history_key != key:
+            # Not read for the window chosen (a slow host): the other window's history is not shown under its name
+            # (its charts and "Model requests of the last 30 days" were the last 24 hours'); read again at the next
+            # look. The same window's stays as it was.
+            data = {}
+            applog.log("INFO", "monitor", f"the history of {printable(key[1])} on {printable(key[0])} was not read "
+                                          f"(exit status {status})")
         if isinstance(data, dict):
             self.history, self.history_key, self.history_at = data, key, time.monotonic()
+            if not data:
+                self.history_key, self.history_at = None, 0.0
             self.history_points = {}
             if self.data is not None:
                 self.show_data()  # (each run's cost: in the history's spend)
@@ -850,14 +881,22 @@ class MonitorPage(QWidget):
             if warnings else QBrush()
         if item.foreground(8) != wanted:
             item.setForeground(8, wanted)
+        for column, key in ((4, "io"), (5, "net")):  # (a cell that says "not measured": why, on hover)
+            tip = unmeasured_text(row, key)
+            if item.toolTip(column) != tip:
+                item.setToolTip(column, tip)
 
     def set_group_totals(self, runs):
         """The sums in the rows of the projects (what is the same is not set again)."""
         for project, group in self.group_items.items():
             members = [row for row in runs if (row.get("project") or "") == project]
             total = lambda key: sum(number((row.get("sample") or {}).get(key)) or 0 for row in members)  # noqa: E731
-            for column, text in ((2, l10n.decimal(total('cpu'), 2)), (3, gib(total("mem")) + " GiB"),
-                                 (4, rate_text(total("rd") + total("wr"))), (5, rate_text(total("rx") + total("tx"))),
+            # (disk and network: "-" where none of its runs is measured, never 0 B/s)
+            measured = lambda *keys: any(number((row.get("sample") or {}).get(key)) is not None  # noqa: E731
+                                         for row in members for key in keys)
+            io = rate_text(total("rd") + total("wr")) if measured("rd", "wr") else "-"
+            net = rate_text(total("rx") + total("tx")) if measured("rx", "tx") else "-"
+            for column, text in ((2, l10n.decimal(total('cpu'), 2)), (3, gib(total("mem")) + " GiB"), (4, io), (5, net),
                                  (6, str(int(total("pids"))))):
                 if group.text(column) != text:
                     group.setText(column, text)
@@ -870,8 +909,10 @@ class MonitorPage(QWidget):
             memory = f"{gib(s.get('mem'))} / {gib(s['mem_lim'])} GiB"
         else:
             memory = f"{gib(s.get('mem'))} GiB" if number(s.get("mem")) is not None else "-"
-        io = f"{rate_text(s.get('rd'))} / {rate_text(s.get('wr'))}" if number(s.get("rd")) is not None else "-"
-        net = f"{rate_text(s.get('rx'))} / {rate_text(s.get('tx'))}" if number(s.get("rx")) is not None else "-"
+        io = f"{rate_text(s.get('rd'))} / {rate_text(s.get('wr'))}" if number(s.get("rd")) is not None else \
+            tr("not measured") if unmeasured_text(row, "io") else "-"
+        net = f"{rate_text(s.get('rx'))} / {rate_text(s.get('tx'))}" if number(s.get("rx")) is not None else \
+            tr("not measured") if unmeasured_text(row, "net") else "-"
         pids = str(s.get("pids")) if number(s.get("pids")) is not None else "-"
         kinds = ", ".join(tr(WARNING_TITLES.get(w.get("kind"), "?")) for w in row.get("warnings") or [])
         return [name, printable(row.get("agent") or ""), cpu, memory, io, net, pids, "", kinds,
@@ -1021,7 +1062,7 @@ class MonitorPage(QWidget):
         if key and key[0] == "run":
             row = next((row for row in runs if row["run"] == key[1]), {"run": key[1]})
             name = printable(row.get("name") or key[1])
-            self.run_charts(name, self.run_points(key[1], span[0]), span, window)
+            self.run_charts(name, self.run_points(key[1], span[0]), span, window, why=row)
             self.run_gauges(row)
         elif key and key[0] == "project":
             members = [row["run"] for row in runs if (row.get("project") or "") == key[1]]
@@ -1034,7 +1075,7 @@ class MonitorPage(QWidget):
         if self.chart_tabs.currentWidget() is self.all_box:
             self.all_charts(runs, span, step, window)
 
-    def run_charts(self, name, points, span, window):
+    def run_charts(self, name, points, span, window, why=None):
         def cpus(value):
             return tr("{value} CPUs", value=l10n.decimal(value, 2))
 
@@ -1048,27 +1089,29 @@ class MonitorPage(QWidget):
             line(tr("slowed down (from 92 % of the limit)"), lambda p: mc.num(p.get("mem_lim")) and p["mem_lim"] * mc.SLOW_SHARE,
                  "warn", "limit"),
             line(tr("limit (processes ended)"), "mem_lim", "bad", "limit")], gib_text, span)
-        self.io_net_charts(title, points, span)
+        self.io_net_charts(title, points, span, why=why)
         self.pids_chart.set_data(title(tr("processes and threads")), points, [
             line(tr("processes and threads"), "pids", "series3", "area"),
             line(tr("warning (90 %)"), lambda p: mc.num(p.get("pids_lim")) and p["pids_lim"] * mc.PIDS_NEAR, "warn",
                  "limit"),
             line(tr("limit"), "pids_lim", "bad", "limit")], count_text, span)
 
-    def io_net_charts(self, title, points, span, empty=None):
-        """Disk IO (read, written) and network (received, sent); an older host's series has each as one sum."""
+    def io_net_charts(self, title, points, span, empty=None, why=None):
+        """Disk IO (read, written) and network (received, sent); an older host's series has each as one sum. WHY: the
+        run's row - a chart of what is not measured says why instead of "no samples"."""
         line = mc.Line
         for chart, what, keys, total, words, both in (
                 (self.io_chart, tr("disk IO"), ("rd", "wr"), "io", (tr("read"), tr("written")),
                  tr("read + written")),
                 (self.net_chart, tr("network"), ("rx", "tx"), "net", (tr("received"), tr("sent")),
                  tr("received + sent"))):
+            reason = unmeasured_text(why, total) if isinstance(why, dict) else ""
             split = any(key in point for point in points for key in keys)
             summed = any(total in point for point in points)
             lines = [line(words[0], keys[0], "series0"), line(words[1], keys[1], "series2")] \
                 if split or not summed else []
             lines += [line(both, total, "series4")] if summed else []
-            chart.set_data(title(what), points, lines, rate_text, span, empty=empty)
+            chart.set_data(title(what), points, lines, rate_text, span, empty=reason or empty)
 
     def host_charts(self, name, points, span, window):
         def title(what):
@@ -1216,12 +1259,17 @@ class MonitorPage(QWidget):
     def spend_done(self, ticket, run, result, error):
         if ticket != self.spend_asked:
             return  # another run was chosen meanwhile
-        status, out, _err = outcome(result, error)
+        status, out, err = outcome(result, error)
         try:
             data = json.loads(out) if status == 0 else None
         except (ValueError, RecursionError):
             data = None
-        self.spend = {"run": run, "data": data if isinstance(data, dict) else None}
+        # (exit 1 "no spend log of a run" is "none counted yet"; any other failure - a host that did not answer, an
+        # older sandbox-ai there - is said as one, never as "no model request counted")
+        said = (err or out or "").strip()
+        problem = None if isinstance(data, dict) or NO_SPEND_LOG in said else \
+            printable_text(said_fix.ending(said, f"exit status {status}")[-300:])
+        self.spend = {"run": run, "data": data if isinstance(data, dict) else None, "problem": problem}
         self.show_spend()
 
     def show_spend(self):
@@ -1240,6 +1288,11 @@ class MonitorPage(QWidget):
             return
         name = printable(chosen["run"][1])
         data = chosen["data"]
+        if data is None and chosen.get("problem"):
+            self.spend_line.setText(on_host(self.host(), tr("Could not read what the model requests of {name} cost: "
+                                                            "{error}", name=name, error=chosen["problem"])))
+            self.update_buttons()
+            return
         if data is None:
             self.spend_line.setText(tr("No model request of {name} counted yet (the connection proxy counts them).",
                                        name=name))
@@ -1417,16 +1470,17 @@ class MonitorPage(QWidget):
             return
         if argv[:1] != ["limits"] or len(argv) < 4 or argv[2] not in ("--memory", "--cpus", "--pids", "--swap"):
             return
-        option, value = argv[2], argv[3]
-        if not ask_first(self, "limits-raise", tr("Raise a limit"),
-                         on_host(host, tr("Raise {option} of {name} to {value} for the rest of its run? It may then "
-                                          "use more of that host.", option=option, name=printable(name),
-                                          value=value)),
+        option, value, keep = argv[2], argv[3], argv[4:5] == ["--keep"]  # (--keep: a kept start's later starts too)
+        question = tr("Raise {option} of {name} to {value} for the rest of its run and its later starts? It may then "
+                      "use more of that host.", option=option, name=printable(name), value=value) if keep else \
+            tr("Raise {option} of {name} to {value} for the rest of its run? It may then use more of that host.",
+               option=option, name=printable(name), value=value)
+        if not ask_first(self, "limits-raise", tr("Raise a limit"), on_host(host, question),
                          tr("Raise"), detail={"current": None, "values": {option.lstrip("-"): value}}):
             return
-        values = {option.lstrip("-"): value}
+        values = {option.lstrip("-"): value, **({"keep": True} if keep else {})}
         background(lambda: self.sai.set_limits(run, host=host, **values), owner=self, work=True, timeout=180,
-                   source=self.apply_button, what=f"sandbox-ai limits {run} {option} {value}",
+                   source=self.apply_button, what=f"sandbox-ai limits {run} {option} {value}" + (" --keep" if keep else ""),
                    done=lambda result, error: self.acted(host, tr("Limit raised"), result, error))
 
     def edit_limits(self):

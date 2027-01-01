@@ -21,7 +21,6 @@ it never reaches an agent's sandbox, a definition, an argument or a log line.
 
 Standard library only."""
 import contextlib
-import hashlib
 import importlib.util
 import io
 import os
@@ -401,6 +400,7 @@ def data_folder(local):
 
 
 def sha256_of(path):
+    import hashlib  # (here: a definition's check loads this module, only an endpoint's files hash)
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):

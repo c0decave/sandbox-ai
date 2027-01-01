@@ -1,5 +1,39 @@
 # Part 4 of 9 of sandbox/agent_sandbox.py: not a module. agent_sandbox.py runs it in its own namespace (run_part),
 # after the part before it and before the part after it, so that the names are the ones of agent_sandbox.py.
+TOOLCHAINS_TARGET = "/opt/toolchains"  # every start's (toolchain_mounts: toolchains.MOUNT); no --mount on or below it
+
+
+def later_mounts_win(values):
+    """The --mount VALUES with one per destination: the later one where two name the same (a preset's options come
+    before the command line's, which wins), at its own place; one that does not parse stays (parse_mount says why).
+    Podman refused two at one destination ("duplicate mount destination") deep in the start, Bubblewrap took the
+    later one quietly (review 0.2.92 launcher r1)."""
+    kept, seen = [], set()
+    for value in reversed(list(values or [])):
+        parts = str(value).rsplit(":", 2)  # (a remote source keeps its own colons: DEST and the mode are the last two)
+        dest = PurePosixPath(parts[1]) if len(parts) == 3 and parts[1].startswith("/") else None
+        if dest is not None and dest in seen:
+            continue
+        seen.add(dest)
+        kept.append(value)
+    return kept[::-1]
+
+
+def later_copies_win(values):
+    """The --copy VALUES (SRC:HOME_RELATIVE_DEST) with one per destination, as later_mounts_win: the later one where two
+    name the same file of the HOME (.npmrc and ./.npmrc alike), at its own place; one without a colon stays (validate
+    says why). The first was copied in and the later one skipped without a word since a reused HOME keeps its file
+    (prepare_home; review 0.2.92 launcher r2, G4)."""
+    kept, seen = [], set()
+    for value in reversed(list(values or [])):
+        dest = PurePosixPath(str(value).rsplit(":", 1)[1]) if ":" in str(value) else None
+        if dest is not None and dest in seen:
+            continue
+        seen.add(dest)
+        kept.append(value)
+    return kept[::-1]
+
+
 def validate(a):
     if getattr(a, "llm_vpn_clash", None):
         # (--llm SERVER behind its VPN profile, and another --vpn: the start without one of them - what the start's own
@@ -150,6 +184,8 @@ def validate(a):
     for value in a.secret_env:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:=[A-Za-z_][A-Za-z0-9_]{0,63})?", value):
             raise ValueError(f"--secret-env expects NAME or NAME=SECRET (letters, digits, _): {value!r}")
+        if value.partition("=")[0] in SANDBOX_OWNED:  # (refused late by secret_environment, a dry run passed it)
+            raise ValueError(f"Sandbox-owned variable cannot be overridden: {value.partition('=')[0]}")
     check_api_keys(a)
     check_budget(a)
     check_model_effort(a)
@@ -164,8 +200,13 @@ def validate(a):
             raise FIXES.Missing(f"Host variable is not set: {name}", unset_variable_ways(a, name))
         if name in ("HOME", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
             raise ValueError(f"Sandbox-owned variable cannot be overridden: {name}")
+    a.mount = later_mounts_win(a.mount)
+    a.copy = later_copies_win(a.copy)
     for mount in a.mount:
-        parse_mount(mount)
+        dest = PurePosixPath(parse_mount(mount)[1])
+        if dest == PurePosixPath(TOOLCHAINS_TARGET) or PurePosixPath(TOOLCHAINS_TARGET) in dest.parents:
+            raise ValueError(f"--mount {printable(mount)}: {TOOLCHAINS_TARGET} is sandbox-ai's (the toolchains of "
+                             "--toolchain, the CPU count of new shells); mount it elsewhere, e.g. /opt/NAME")
     resource_limits(a)
     check_swap(a)
     check_platform(a)
@@ -203,6 +244,20 @@ def validate(a):
                 if dest == managed or managed in dest.parents:
                     raise ValueError(f"--copy {dest}: sandbox-ai fills {managed} from the kits or the project "
                                      "memory; put the file into a kit (or start with --no-default-kit/--no-memory)")
+        # What copy_private refuses, said before anything is made - a dry run (the app's and the Board's check) passed
+        # it, the start refused it after its VPN and MCP servers were up (review 0.2.92 launcher r1).
+        source, colon, target = value.rpartition(":")
+        if not colon or not source:
+            raise ValueError(f"--copy {printable(value)}: give SRC:HOME_RELATIVE_DEST (~/.npmrc:.npmrc)")
+        if PurePosixPath(target).is_absolute() or ".." in PurePosixPath(target).parts or \
+                not PurePosixPath(target).parts:
+            raise ValueError(f"--copy {printable(value)}: the destination is a path in the sandbox HOME (/root), "
+                             "relative to it (.npmrc, .config/app/settings.json)")
+        if a.state_dir and os.path.lexists(Path(a.state_dir).expanduser().joinpath(*PurePosixPath(target).parts)):
+            continue  # (a reused HOME - a kept start resumed - keeps its copy: prepare_home; the file may be gone)
+        if not Path(source).expanduser().is_file():
+            raise ValueError(f"--copy {printable(value)}: {printable(str(Path(source).expanduser()))} is "
+                             + ("not a file" if Path(source).expanduser().exists() else "not there"))
     for value, option in ((a.name, "--name"), (a.project_name, "--project-name")):
         if value is not None and not re.fullmatch(SESSION_NAME, value):
             raise ValueError(f"{option} NAME: 1-40 characters from letters, digits, '_', '.', '-', starting with a "
@@ -902,10 +957,27 @@ def check_host_sources(a):
     if a.state_dir:
         check_planted(a.state_dir, "--state-dir", before)
         check_given_path(a.state_dir.expanduser().resolve(), "--state-dir", True, own)
+        # What the start refuses of it, said before anything is made (a dry run passed a folder of mode 0755 - mkdir's
+        # - and the start refused it once its session was made, with no way on: review 0.2.92 launcher r1).
+        home = a.state_dir.expanduser().absolute()
+        if home.is_symlink():
+            raise ValueError("--state-dir must not be a symlink")
+        if home.exists() and not home.is_dir():
+            raise ValueError(f"--state-dir {printable(str(home))} is not a folder")
+        if home.is_dir() and home.stat().st_uid != os.getuid():
+            raise ValueError(f"--state-dir {printable(str(home))} must be owned by you and have mode 0700 (it "
+                             "belongs to another user): give a folder of yours")
+        if home.is_dir() and stat.S_IMODE(home.stat().st_mode) != 0o700:
+            missing = (f"--state-dir {printable(str(home))} must be owned by you and have mode 0700 (it has "
+                       f"{stat.S_IMODE(home.stat().st_mode):o}): the agent's HOME is yours alone")
+            raise FIXES.Missing(missing, [FIXES.fix("folder", str(home), missing, "make it private (chmod 700)",
+                                                    [["chmod", "700", "--", str(home)]], duration="seconds")])
     for path, option in [(a.log_dir, "--log-dir"), (a.gui_vnc, "--gui-vnc")]:
         if path:
             check_planted(path, option, before)
             check_output_dir(path, option)
+            if Path(path).expanduser().exists() and not Path(path).expanduser().is_dir():  # (the start: Errno 17)
+                raise ValueError(f"{option} {printable(str(Path(path).expanduser()))} is not a folder")
     if a.kit_dir:
         writable = [tree for tree, _ in sandbox_writable(a)]  # also the running sandboxes' and kept sessions'
         for value in a.kit_dir:
@@ -1258,18 +1330,42 @@ def podman_failure(a, exc):
 
 
 POD_LOOKUP_TIMEOUT = 45  # seconds the lookup container may take in all (name_lookup's own budget: 12 s)
+LOOKUP_PREFIX = "sandbox-ai-lookup-"  # the host lookup's container: LOOKUP_PREFIX PID-RANDOM
+LOOKUP_REMOVE_SECONDS = 20
+
+
+def remove_lookup(a, name, tries=3, pause=0.4):
+    """Remove the host lookup's container NAME that did not end on its own (resolve_pod_hosts), with Ctrl+C held
+    meanwhile; a remote engine may make it a moment after its client went, so "no such container" is asked again
+    (TRIES times, PAUSE seconds apart). True when it is gone; never raises."""
+    with signals_deferred():
+        for attempt in range(tries):
+            try:
+                done = subprocess.run(podman_command(a, "rm", "--force", name), stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=LOOKUP_REMOVE_SECONDS, check=False)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if done.returncode == 0 and (done.stdout or "").strip():
+                return True
+            if "no such container" not in f"{done.stdout}{done.stderr}".lower() and done.returncode != 0:
+                return False
+            time.sleep(pause if attempt + 1 < tries else 0)
+    return False
 
 
 def resolve_pod_hosts(a, hosts, image=None):
     """{name: [addresses]} of HOSTS in the selected engine's network (it can differ from the launcher's namespace: a
     remote Podman, podman machine): one container of the image runs name_lookup.py, each name answered by itself
     (never a traceback); Unresolved when one does not resolve. No credentials or workspace enter it. IMAGE: another
-    image than the start's (lookup_image)."""
+    image than the start's (lookup_image). a.lookup_run: in subprocess.run's place (lookup_ahead's keeps its client)."""
     if not hosts:
         return {}
     names = list(dict.fromkeys(hosts))
     script = (HERE / "name_lookup.py").read_text()
-    cmd = podman_command(a, "run", "--rm", "--pull=never", "--read-only", "--cap-drop=ALL",
+    # Named: a lookup that does not end on its own (Ctrl+C, its time up) leaves a container behind with a remote
+    # client (macOS: "Created" in podman machine), which --rm does not take; it is removed by that name then.
+    name = f"{LOOKUP_PREFIX}{os.getpid()}-{os.urandom(4).hex()}"
+    cmd = podman_command(a, "run", "--rm", "--name", name, "--pull=never", "--read-only", "--cap-drop=ALL",
                          "--security-opt=no-new-privileges", "--network",
                          a.network or POD_NETWORK,
                          # glibc's resolver: 1 s per nameserver, twice - a dead resolver known in seconds
@@ -1277,14 +1373,21 @@ def resolve_pod_hosts(a, hosts, image=None):
                          f"--entrypoint={RUNTIME.SUPERVISOR_PYTHON[0]}", image or a.image, *RUNTIME.SUPERVISOR_PYTHON[1:], "-c",
                          script, json.dumps(names))
     try:
-        result = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=POD_LOOKUP_TIMEOUT)
+        result = (getattr(a, "lookup_run", None) or subprocess.run)(cmd, check=True, text=True, capture_output=True,
+                                                                   timeout=POD_LOOKUP_TIMEOUT)
     except subprocess.TimeoutExpired:
+        remove_lookup(a, name)
         raise doctor_refusal(f"Podman did not resolve the allowed hosts within {POD_LOOKUP_TIMEOUT} s (the image's "
                              f"first start, or no DNS on the host?); {DOCTOR_HINT}",
                              "Podman did not resolve the allowed hosts in time") from None
     except subprocess.CalledProcessError as exc:
+        if exc.returncode < 0 or exc.returncode in (128 + signal.SIGINT, 128 + signal.SIGTERM):
+            remove_lookup(a, name)  # (its client was ended by a signal: Ctrl+C reached it in a lookup ahead)
         # Podman's own message says why (exit status 125: Podman failed, not the program in the container).
         raise podman_refusal(a, exc) from None
+    except BaseException:  # Ctrl+C (KeyboardInterrupt), its client gone: the container is removed, then on
+        remove_lookup(a, name)
+        raise
     try:
         answer = json.loads(result.stdout)
     except (ValueError, TypeError, RecursionError):

@@ -948,7 +948,9 @@ def restart_agent(start, out=print, target_found=None, accept_changes=False):
     respawn-window with the start's restart script - inside the sandbox, which goes on: its network, MCP servers, kits
     and attached parts stay, the conversation continues (the agent's continue flags). Not when files the agent loads
     at its start (hooks, MCP servers, settings) changed in the workspace since the start (planted_changes), unless
-    ACCEPT_CHANGES (the human's --accept-workspace-changes). {"start", "run", "agent", "restarted", "message"}."""
+    ACCEPT_CHANGES (the human's --accept-workspace-changes; a str: the digest of the changes the human was shown -
+    WorkspaceChanged's answer -, accepted only while they are exactly those). {"start", "run", "agent", "restarted",
+    "message"}."""
     entry, record, live = target_found or target(start)
     shown = printable(entry["name"])
     if not live.get("restart") or not entry.get("id") or not entry.get("directory"):
@@ -957,8 +959,14 @@ def restart_agent(start, out=print, target_found=None, accept_changes=False):
     if not accept_changes:
         planted_changes(shown, record.get("run"))
     elif record.get("run"):  # (accepted: they are the start's record now - the next restart asks about what is new)
+        left = None
         with contextlib.suppress(OSError, ValueError):
-            module("workspace_review").accept_start(record["run"])
+            left = module("workspace_review").accept_start(
+                record["run"], accept_changes if isinstance(accept_changes, str) else None)
+        if isinstance(left, list):
+            # (the agent ran on while the human read the list: what it added or wrote again since is never accepted
+            # unseen - security review 092 r3, T1)
+            raise workspace_changed(shown, left, again=True)
     script = Path(record["session_dir"]) / RESTART_FILE
     if script.is_symlink() or not script.is_file():
         raise refused(f"{shown} has no restart script (started by an older sandbox-ai): sandbox-ai resume {shown} "
@@ -987,21 +995,31 @@ def planted_changes(shown, run):
         changes = None
     if not changes:
         return
+    raise workspace_changed(shown, changes)
+
+
+def workspace_changed(shown, changes, again=False):
+    """WorkspaceChanged for the start SHOWN's CHANGES (workspace_review.start_changes'; AGAIN: other ones than the human
+    accepted), with the digest of exactly those (an accept names it: --accepted-changes)."""
     paths = [f"{change['path']} ({change['change']})" for change in changes]
-    raise WorkspaceChanged(f"{shown}: since its start, files its agent runs or reads at a start changed in the "
-                           f"workspace: {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''} - look at them "
-                           f"(sandbox-ai workspace review, or the files); start it again anyway: sandbox-ai kits "
-                           f"restart-agent {shown} --accept-workspace-changes",
-                           [{"path": str(change["path"])[:300], "change": change["change"]} for change in changes[:50]])
+    said = "files its agent runs or reads at a start changed again since they were shown" if again else \
+        "since its start, files its agent runs or reads at a start changed in the workspace"
+    return WorkspaceChanged(f"{shown}: {said}: "
+                            f"{', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''} - look at them (sandbox-ai "
+                            f"workspace review, or the files); start it again anyway: sandbox-ai kits restart-agent "
+                            f"{shown} --accept-workspace-changes",
+                            [{"path": str(change["path"])[:300], "change": change["change"]} for change in changes[:50]],
+                            digest=module("workspace_review").changes_digest(changes))
 
 
 class WorkspaceChanged(ValueError):
-    """restart-agent refused for the files planted_changes found: ANSWER is what --json prints (run_cli) - the code
-    and the changed files, for the app's "Accept and restart"."""
+    """restart-agent refused for the files planted_changes found: ANSWER is what --json prints (run_cli) - the code,
+    the changed files and DIGEST (workspace_review.changes_digest: what "Accept and restart" names), for the app's
+    "Accept and restart"."""
 
-    def __init__(self, message, changes):
+    def __init__(self, message, changes, digest=None):
         super().__init__(message)
-        self.answer = {"code": "workspace-changes", "changes": changes}
+        self.answer = {"code": "workspace-changes", "changes": changes, **({"digest": digest} if digest else {})}
 
 
 CONNECTORS_ENV = "ENABLE_CLAUDEAI_MCP_SERVERS"  # agent_sandbox.CLAUDE_CONNECTORS_ENV

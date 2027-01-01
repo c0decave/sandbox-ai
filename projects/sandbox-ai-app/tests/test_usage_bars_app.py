@@ -229,6 +229,8 @@ def test_poll_now_is_disabled_with_its_reason_when_no_provider_is_allowed_to_be_
 
 def test_poll_now_runs_the_poll_for_what_is_allowed_and_tells_the_result(page, wait, env, qapp):
     allow(env, subscription={"claude": True})
+    read_done(page, wait)  # (the page's first read is done: the refresh reads the setting - it raced the
+    #  file before the read ran in the app's process, perf app-start p2)
     page.usage.feed.refresh()
     assert wait(lambda: page.usage.poll_button.isEnabled())
     tip = html.unescape(page.usage.poll_button.toolTip())
@@ -251,6 +253,8 @@ def test_poll_now_runs_the_poll_for_what_is_allowed_and_tells_the_result(page, w
 
 def test_poll_now_that_fails_says_why_in_the_status_line_and_goes_on(page, wait, env, monkeypatch):
     allow(env, poll=["orr"])
+    read_done(page, wait)  # (the page's first read is done: the refresh reads the setting - it raced the
+    #  file before the read ran in the app's process, perf app-start p2)
     page.usage.feed.refresh()
     assert wait(lambda: page.usage.poll_button.isEnabled())
     original = page.usage.feed.sai.host_run
@@ -269,6 +273,8 @@ def test_poll_now_that_fails_says_why_in_the_status_line_and_goes_on(page, wait,
 def test_poll_now_in_german_and_the_poll_asks_the_command_with_poll_and_json(page, wait, env, monkeypatch):
     allow(env, admin={"openai": True})
     i18n.set_language("de")
+    read_done(page, wait)  # (the page's first read is done: the refresh reads the setting - it raced the
+    #  file before the read ran in the app's process, perf app-start p2)
     page.usage.feed.refresh()
     assert wait(lambda: page.usage.poll_button.isEnabled())
     asked = []
@@ -285,6 +291,8 @@ def test_poll_now_in_german_and_the_poll_asks_the_command_with_poll_and_json(pag
 
 def test_an_old_poll_result_leaves_the_status_line_and_another_host_forgets_it(page, wait, env):
     allow(env, subscription={"codex": True})
+    read_done(page, wait)  # (the page's first read is done: the refresh reads the setting - it raced the
+    #  file before the read ran in the app's process, perf app-start p2)
     page.usage.feed.refresh()
     assert wait(lambda: page.usage.poll_button.isEnabled())
     page.usage.poll_button.click()

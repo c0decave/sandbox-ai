@@ -56,6 +56,7 @@ BROWSERS = ("browser", "torbrowser")
 ORDER = ("agent", "variant", "team", "cairn", "artex", "browser", "torbrowser", "ssh", "vpn", "tor")
 BUILD_TIMEOUT = 4 * 3600
 HOST_TIMEOUT = 6 * 3600
+HOSTS_AT_ONCE = 8  # --hosts: the hosts whose plans are asked side by side (as hosts list asks them)
 YES = ("y", "yes", "j", "ja")
 
 
@@ -500,6 +501,29 @@ def make_plan(a, machine, after=None, say=lambda text: None):
     release source, the catalogs with their signatures, Podman); it changes nothing here. AFTER: the version before,
     when this run is the new version's (step 1 is done)."""
     plan = {"version": machine.version(), "dry_run": bool(a.dry_run)}
+    hosts_asked = host_plans(a, machine)  # (asked while this machine's plan is read: performance round 0.2.92, remote)
+    try:
+        return own_plan(a, machine, plan, after, hosts_asked)
+    finally:
+        if hosts_asked is not None:
+            hosts_asked[0].shutdown(wait=False, cancel_futures=True)
+
+
+def host_plans(a, machine):
+    """(the pool, {name: Future of machine.host_run of its `update --all --dry-run --json`}) of the hosts A names,
+    asked side by side and beside this machine's own plan - before, one after the other once it was read (3 hosts
+    100 ms away: 3.6 s of a 4.9 s plan, now under one host's time) - or None without hosts."""
+    if not a.host_names:
+        return None
+    import concurrent.futures
+    pool = concurrent.futures.ThreadPoolExecutor(min(HOSTS_AT_ONCE, len(a.host_names)))
+    return pool, {name: pool.submit(machine.host_run, name, ["update", "--all", "--dry-run", "--json",
+                                                             *passed_options(a)], timeout=900)
+                  for name in a.host_names}
+
+
+def own_plan(a, machine, plan, after, hosts_asked):
+    """make_plan's PLAN (its version read) made: this machine's part, then the hosts' (HOSTS_ASKED: host_plans)."""
     if after:
         plan["self"] = {"do": False, "done": True, "installed": plan["version"], "from": after,
                         "what": f"{after} -> {plan['version']} installed"}
@@ -547,8 +571,7 @@ def make_plan(a, machine, after=None, say=lambda text: None):
     for name in a.host_names:
         row = {"name": name, "plan": None, "note": None}
         try:
-            status, out, err = machine.host_run(name, ["update", "--all", "--dry-run", "--json", *passed_options(a)],
-                                                timeout=900)
+            status, out, err = hosts_asked[1][name].result()
             row["plan"] = json.loads(out)["plan"] if status == 0 else None
             if row["plan"] is None:
                 row["note"] = "its sandbox-ai is updated first; what it runs is looked at after that"
@@ -727,13 +750,14 @@ class Run:
             elif done.get("changed"):
                 self.note("hosts", f"{name}: sandbox-ai", "updated", f"{done.get('before')} -> {done.get('after')}")
             self.progress(4, f"hosts: {printable(name, 40)}: what it runs (its own update --all; this can take long)")
+            out = err = None  # (this host's own words only: never the host's before it - review 0.2.92 hosts r1, F5)
             try:
                 status, out, err = self.machine.host_run(
                     name, ["update", "--all", "--yes", "--no-restart", "--json", *passed_options(self.a)])
                 there = json.loads(out)
                 steps = there["results"]
             except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError) as exc:
-                said = locals().get("err") or locals().get("out") or exc
+                said = err or out or exc
                 self.note("hosts", name, "failed", f"its update --all did not answer: "
                           f"{printable(str(said).strip()[-300:])}")
                 continue

@@ -464,6 +464,9 @@ class ResourceWatch:
                         "throttled_percent": cpu.get("throttled_percent")},
                 "pids": {"current": pids.get("current"), "limit": pids.get("limit") or None,
                          "percent": round(100 * pids["current"] / pids["limit"], 1) if pids.get("limit") else None},
+                # the CPU limit as the whole CPUs to use (make -j, test workers): its tools are told the same
+                # (OMP_NUM_THREADS, nproc ...: cpu_count.py); null without a limit
+                "cpus": max(1, int(-(-float(cpu["limit"]) // 1))) if cpu.get("limit") else None,
                 "warnings": warnings, "advice": advice,
                 "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
@@ -654,12 +657,13 @@ class ResourceWatch:
     def supervisor_rss(self):
         """(pid, rss bytes) of the sandbox's supervisor (the largest process named SUPERVISOR_NAME), or None."""
         best = None
+        read, name = load_monitor_module().proc_bytes, SUPERVISOR_NAME.encode()  # (no pathlib: every process's comm)
         for pid in cgroup_processes(self.cgroup):
             try:
-                if (self.proc / str(pid) / "comm").read_text().strip() != SUPERVISOR_NAME:
+                if (read(f"{self.proc}/{pid}/comm", 64) or b"").strip() != name:
                     continue
-                rss = next(int(line.split()[1]) * 1024 for line in (self.proc / str(pid) / "status").read_text()
-                           .splitlines() if line.startswith("VmRSS:"))
+                rss = next(int(line.split()[1]) * 1024 for line in (read(f"{self.proc}/{pid}/status", 1 << 16)
+                                                                    or b"").splitlines() if line.startswith(b"VmRSS:"))
             except (OSError, ValueError, IndexError, StopIteration):
                 continue
             if best is None or rss > best[1]:
@@ -846,12 +850,8 @@ def start_memory_watch(a, session, safeguard=None):
         return (cgroup, {pid}) if cgroup else None
     log = Path(a.log_dir).expanduser() / "memory.jsonl" if a.log_dir else None
 
-    def notify(title, text):
-        approvals = load_approvals_module()
-        if hasattr(approvals, "phone"):  # the phone channels (sandbox-ai notify): a limit reached
-            approvals.phone("limits", title.removeprefix("sandbox-ai: "), run=getattr(a, "start_name", None)
-                            or getattr(a, "run_id", None))
-        approvals.desktop_notification(title, text)
+    def notify(title, text):  # the desktop alone: the phone gets only the 95 % warnings (start_monitor)
+        load_approvals_module().desktop_notification(title, text)
     return ResourceWatch(locate, getattr(a, "run_id", None) or pod_name(a), session=session, log=log,
                          notify=notify, control=lambda: getattr(a, "control_dir", None), safeguard=safeguard,
                          host_cpus=engine_cpus(a)).start()
@@ -1089,7 +1089,11 @@ def start_monitor(a, safeguard=None, watched=False):
                   "mcp_servers": [] if a.mcp_socket_dir else list(dict.fromkeys(a.mcp)),
                   "helper_of": getattr(a, "helper_of", None),
                   "kept": getattr(a, "session", None) is not None,  # (the idle warning: stopped, it is kept)
+                  "keeps": False,  # its kept start is started again: the load warnings suggest limits ... --keep
                   "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            key, sessions = kept_start_key(a), load_sessions_module()
+            header["keeps"] = bool(key) and not a.mcp_socket_dir and sessions.keeps_home(sessions.load(key))
         directory = Path(a.log_dir).expanduser() if a.log_dir else M.monitor_root() / "runs"
         host = M.host_counters if local_engine(a) else M.host_counters_mac if sys.platform == "darwin" and \
             not a.podman_url else None
@@ -1849,7 +1853,6 @@ def start_devices(a):
     """The run's device grants in devices.json and its device rules in device-rules.json (both in the run's
     directory, for `sandbox-ai devices` and the watcher); the run record when a watcher is needed (a device on
     USB to follow through unplug and replug, or one held for a question), else None."""
-    module = load_devices_module()
     rules = [{"name": source["name"], "version": 1, **audit_mode(source),
               "defaults": {"devices": source["defaults"]["devices"]}, "devices": source["devices"]} for source in load_rulesets(a)
              if source["devices"] or source["defaults"]["devices"] != "allow"]
@@ -1860,6 +1863,7 @@ def start_devices(a):
     record = {**json.loads((a.control_dir / "run.json").read_text()), "directory": str(a.control_dir)}
     if not grants:
         return None
+    module = load_devices_module()
     module.start_grants(record, grants)
     return record if any(g.get("track") or g["state"] == "held" for g in grants) else None
 
@@ -1905,6 +1909,8 @@ def load_mcp_module():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module._launcher = RunningLauncher()  # (as load_sessions_module: every start asks it, for the agent's configuration)
+        if RUN_MODULES is not None:  # (the run's team.py, its starts.py's: not a copy of its own)
+            module._team_source = lambda: load_starts_module().module("team")
         return module
     return once_per_run("mcp", load)  # (a start with an MCP server asked for it six times: 30 ms)
 
@@ -2153,6 +2159,17 @@ def resolve_keep(a):
     return None
 
 
+def prefetch_new_key(a):
+    """A new session (a detachable start without --session; not a dry run, not --fix-plan) asks Podman for the
+    volumes of ARTEX's data once its checks are done (sessions.new_key): asked now in a thread of its own, while the
+    checks run - sessions.artex_volume_keys waits for that answer. Only where this launcher runs as the program (its
+    sessions.py is the one the start uses). True if asked."""
+    if RUN_MODULES is None or not detachable(a) or a.dry_run or a.session is not None or getattr(a, "fix_plan", False):
+        return False
+    threading.Thread(target=load_sessions_module().artex_volume_keys, daemon=True).start()
+    return True
+
+
 def plan_kept_home(a):
     """A kept start in the foreground (a task, no terminal, --no-tmux) gets its start directory's home/ as
     --state-dir, chosen before the checks so that they cover it like any --state-dir (sessions.begin makes it)."""
@@ -2377,6 +2394,8 @@ def load_workspace_review_module():
             if _workspace_review_module is None:
                 loaded = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(loaded)
+                if RUN_MODULES is not None:  # (the run's lint.py, not a copy of its own: its patterns compiled once)
+                    loaded._lint_source = load_lint_module
                 _workspace_review_module = loaded
     return _workspace_review_module
 

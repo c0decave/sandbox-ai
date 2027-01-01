@@ -12,6 +12,9 @@ only after a question, canary-tokens) and Resume for a sandbox a canary paused (
 asked first: canary-resume). Everything on this machine or the host the Activity page has chosen."""
 from __future__ import annotations
 
+import re
+import time
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QFont
 from PySide6.QtWidgets import (
@@ -31,6 +34,8 @@ POSITIONS = {"before": N_("before"), "after": N_("after"), "same second": N_("sa
 MATCHES = {"names the file": N_("names the file"), "same time": N_("same time")}
 LOCAL = "local"
 RUN_SECONDS, RESUME_SECONDS = 90, 150
+# `canaries resume` of a kept start that ended while the canary's pause was on it (canary.resume): the mark is off
+ENDED = re.compile(r" has ended; the canary's pause is taken off it")
 
 
 def run_text(data, tokens=False):
@@ -274,13 +279,37 @@ class CanariesView(QWidget):
                 "first; resumed, the sandbox goes on with what it holds.", run=printable(run)), tr("Resume")):
             return
         background(lambda: self.sai.canary_resume(host, run), owner=self, work=True, source=self.resume_button,
-                   timeout=RESUME_SECONDS + 15, done=lambda result, error: self.resumed(run, result, error))
+                   timeout=RESUME_SECONDS + 15, done=lambda result, error: self.resumed(run, result, error, host))
 
-    def resumed(self, run, result, error):
+    def resumed(self, run, result, error, host=LOCAL):
         status, out, err = outcome(result, error)
+        if status == 0 and ENDED.search(str(out or "")):
+            # A kept start that ended under the canary's pause: the answer took the mark off, nothing runs - its start
+            # again is offered here (it said "RUN resumed. RUN has ended ...: sandbox-ai resume RUN starts it again").
+            self.status.setText(tr("{run} has ended: the canary's pause is taken off it.", run=printable(run)))
+            self.status.offer(tr("Start it again"), lambda: self.start_again(host, run))
+            return
         said = printable_text((out + err).strip()[-500:])
         self.status.setText(tr("{run} resumed.", run=printable(run)) + (f" {said}" if said else "") if status == 0
                             else tr("Not resumed: {error}", error=said or status))
+
+    def start_again(self, host, run):
+        """Start it again (a start that ended under a canary's pause, the mark taken off): the Sessions page's resume of
+        that start, its row shown - the canary was answered, so it is not asked again; not listed there: said."""
+        window = self.window()
+        find = getattr(window, "run_start", None)
+        instance = find(host, run, run) if callable(find) else None
+        if instance is None:
+            self.status.setText(tr("{name} is not listed in Sessions: it has ended, or it is not read yet.",
+                                   name=printable(run)))
+            return
+        from . import canary_pause
+        key = (host or LOCAL, instance.name)
+        canary_pause.ANSWERED[key] = time.monotonic()
+        canary_pause.STOPPED.discard(key)
+        canary_pause.SEEN.pop(key, None)
+        window.show_instance(instance.key)
+        window.sandboxes.session("resume", instance)
 
     def loaded(self, token, result, error):
         if token != self.token:

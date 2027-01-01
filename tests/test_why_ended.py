@@ -670,7 +670,10 @@ def test_class_review_r2c5_why_of_a_name_that_is_not_there_says_it_in_one_line(t
     assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr[-1500:]
     assert done.stderr.strip() == "sandbox-ai why: nothing named nosuch runs or is kept (see: sandbox-ai list)"
     done = sandbox_ai(tmp_path, "why", "nosuch", "--json")
-    assert done.returncode == 1 and "Traceback" not in done.stderr and done.stdout == ""
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    # (a failing --json command answers {"ok": false, ...} on stdout - review 0.2.92 cli r1)
+    assert json.loads(done.stdout) == {"ok": False, "status": 1,
+                                       "error": "nothing named nosuch runs or is kept (see: sandbox-ai list)"}
 
 
 def test_class_review_r2c5_the_web_s_why_of_a_name_that_is_not_there_says_it_in_one_line(tmp_path, monkeypatch):

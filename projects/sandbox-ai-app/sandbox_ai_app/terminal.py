@@ -37,7 +37,7 @@ from .pty_bridge import PtyBridge
 from .terminal_entries import TabEntries
 from .widgets import (
     MenuGroup, ask_first, background, choose, context_menu, exec_dropped, inform, inset_close_tabs, on_screen,
-    plain_label, shown_as_text, single_shot, warn,
+    plain_label, several, shown_as_text, single_shot, warn,
 )
 
 WEB = Path(__file__).resolve().with_name("web")
@@ -2145,8 +2145,12 @@ class TerminalsPage(TabEntries, QWidget):
                      "title": self.plain_text(self.tabs.indexOf(view)), "label": view.label,
                      "agent": self.agent_of(view.argv)}  # (an agent's own terminal beside the start's)
             found.append({k: v for k, v in entry.items() if isinstance(v, str) and v and len(v) <= 200})
-        # The kept tabs still waiting for their start's terminal (reopen_listed) stay kept.
-        found += [entry for entry in getattr(self, "reopen_waiting", []) if entry not in found]
+        # The kept tabs still waiting for their start's terminal (reopen_listed) stay kept - and so do those of a host
+        # that did not answer at the app's start (off the VPN): attached at a later start, once it answers (review
+        # 0.2.92 app1 r2, F2: the next save dropped them for good); not when that start has a tab again.
+        shown = {(entry.get("host"), entry.get("name")) for entry in found if entry.get("name")}
+        found += [entry for entry in [*getattr(self, "reopen_waiting", []), *getattr(self, "reopen_unanswered", [])]
+                  if entry not in found and not (entry.get("name") and (entry.get("host"), entry.get("name")) in shown)]
         return found[:SAVED_LIMIT]
 
     @staticmethod
@@ -2211,8 +2215,10 @@ class TerminalsPage(TabEntries, QWidget):
                  for host, entries in listed.items() if entries is not None}
         runs = {host: [e for e in entries if e.get("state") == "running" and attachable(e)]
                 for host, entries in every.items()}
+        unanswered = [entry for entry in getattr(self, "reopen_unanswered", []) if entry not in saved]
         for entry in saved:
-            if entry["host"] not in every:  # (a host that did not answer: nothing is said of its starts)
+            if entry["host"] not in every:  # (a host that did not answer: nothing is said of its starts; kept)
+                unanswered.append(entry)
                 continue
             shown = entry.get("name") or entry.get("title") or "?"
             found = next((start for start in every[entry["host"]] if matches(entry, start)), None)
@@ -2253,7 +2259,7 @@ class TerminalsPage(TabEntries, QWidget):
             self.open(argv, label or (title if host == LOCAL else f"{host}: {title}"),
                       done=(lambda view, text=label: self.relabel(view, text)) if label else None)
         self.reopening = False
-        self.reopen_waiting = waiting
+        self.reopen_waiting, self.reopen_unanswered = waiting, unanswered[:SAVED_LIMIT]
         said = []
         if skipped:
             said.append(tr("Not reopened (ended meanwhile): {names}", names=", ".join(printable(n) for n in skipped)))
@@ -2436,9 +2442,14 @@ class TerminalsPage(TabEntries, QWidget):
         choices = [("close", tr("Close tab"))]
         if self.stoppable(view, instance) is None:
             choices.append(("stop", tr("Stop session")))
-        return choose(self, tr("Close terminal"), tr(
-            "{name} keeps running when only its tab is closed (attach it again from the Sessions page). Stop the "
-            "session too?", name=name), choices, cancel=tr("Cancel"), destructive=("stop",))
+        text = tr("{name} keeps running when only its tab is closed (attach it again from the Sessions page). Stop the "
+                  "session too?", name=name)
+        # (the shells in its panes and inside it end with the tab whichever is chosen: named - review 0.2.92 app1 r2,
+        # F4: they ended without a word, a command running there with them)
+        ending = self.host_shells.running_inside(view)
+        if ending:
+            text += "\n\n" + several(tr("These shells in the tab end with it:"), [printable(t) for t in ending])
+        return choose(self, tr("Close terminal"), text, choices, cancel=tr("Cancel"), destructive=("stop",))
 
     # -- a tab's session: its context menu, Ctrl+W --
 
@@ -2492,7 +2503,8 @@ class TerminalsPage(TabEntries, QWidget):
             return tr("The session does not run")
         if instance.kind != "session" and not getattr(page, "stoppable", True):
             return tr("Only sessions can be stopped here")
-        return None
+        from . import row_work  # (a command acts on its row on the Sessions page already: stopping…, starting…)
+        return row_work.why(page, instance)
 
     def stop_session(self, view, asked=False):
         """Stop the session of the tab VIEW (Sessions' Stop; ASKED: the human chose it already)."""

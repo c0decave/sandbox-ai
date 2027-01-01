@@ -81,7 +81,7 @@ def test_kept_data_works_in_a_session_run_in_tmux_and_in_a_kept_named_start(host
     none"), and the session failed to start. A kept named start (-N NAME, kept by default) was refused in its plan
     too. Its data is the session's volume, named by the session's key (sandbox-ai delete removes it by that key)."""
     home = tmp_path / "kept-home"
-    home.mkdir()
+    home.mkdir(mode=0o700)  # (a session's HOME is 0700: the launcher refuses another mode)
     found, said = plan(host, "claude", "--artex", "--artex-data", "session", "--tmux-socket-dir",
                        str(tmp_path / "tmux"), "--start-id", "lab", "--state-dir", str(home))
     assert found["artex"]["data"] == {"kind": "session", "volume": "sandbox-ai-svc-lab_artex-0",
@@ -107,7 +107,7 @@ def test_its_data_is_kept_with_the_session_by_default(host, tmp_path):
     assert found["artex"]["data"]["kind"] == "session" and found["artex"]["data"]["volume"] == "sandbox-ai-svc-lab_artex-0"
     assert "the Podman volume sandbox-ai-svc-lab_artex-0" in said and "podman volume export" in said
     home = tmp_path / "kept-home"
-    home.mkdir()
+    home.mkdir(mode=0o700)  # (a session's HOME is 0700: the launcher refuses another mode)
     found, _ = plan(host, "claude", "--artex", "--tmux-socket-dir", str(tmp_path / "tmux"), "--start-id", "lab",
                     "--state-dir", str(home))
     assert found["artex"]["data"]["volume"] == "sandbox-ai-svc-lab_artex-0", "the session's run: the same volume"

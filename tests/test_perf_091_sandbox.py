@@ -95,7 +95,7 @@ def test_runtime_py_runs_part_0_alone_for_the_terminals_entry_points(tmp_path):
                            str(tmp_path / "none.sock")], capture_output=True, text=True, timeout=30)
     assert (probe.returncode, probe.stdout, probe.stderr) == (full.returncode, full.stdout, full.stderr)
     assert "runtime_01" not in probe.stderr
-    other = subprocess.run([sys.executable, "-I", "-S", str(tmp_path / "runtime.py"), "--internal-control-client"],
+    other = subprocess.run([sys.executable, "-I", "-S", str(tmp_path / "runtime.py"), "--internal-bootstrap"],
                            capture_output=True, text=True, timeout=30)
     assert other.returncode != 0 and rt.PARTS[1] in other.stderr
 

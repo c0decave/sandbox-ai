@@ -167,6 +167,13 @@ class Instance:
         return f"Instance({self.kind!r}, {self.key!r}, state={self.state!r})"
 
 
+# memory_share's last read of each memory.json: {path: ((inode, device, size, mtime ns), share)}. The watch writes it
+# anew (os.replace: a new inode) every 10 s or at a change, the Sessions page asks every 3 s for each start: a file
+# whose look is the same is not opened and parsed again (1500 starts: 1500 opens a look, 40 ms of the GUI thread).
+# At most MEMORY_SHARES_KEPT paths (then begun anew). Performance round 0.2.92 (app pages).
+_memory_shares, MEMORY_SHARES_KEPT = {}, 4096
+
+
 def memory_share(instance):
     """(percent, used bytes, limit bytes) of a local running sandbox from the memory.json its launcher's memory
     watch writes into the session directory (the sandbox sees it read-only), or None. Numbers only are taken."""
@@ -174,8 +181,26 @@ def memory_share(instance):
     directory = record.get("session_dir") if isinstance(record, dict) else None
     if getattr(instance, "host", "local") != "local" or not isinstance(directory, str):
         return None
+    path = os.path.join(directory, "memory.json")
     try:
-        with open(Path(directory) / "memory.json", "rb") as stream:
+        found = os.stat(path)
+    except (OSError, ValueError):
+        _memory_shares.pop(path, None)
+        return None
+    look = (found.st_ino, found.st_dev, found.st_size, found.st_mtime_ns)
+    kept = _memory_shares.get(path)
+    if kept is not None and kept[0] == look:
+        return kept[1]
+    share = _memory_share_read(path)
+    if len(_memory_shares) >= MEMORY_SHARES_KEPT:
+        _memory_shares.clear()
+    _memory_shares[path] = (look, share)
+    return share
+
+
+def _memory_share_read(path):
+    try:
+        with open(path, "rb") as stream:
             data = json.loads(stream.read(4096))
         used, limit = int(data["used_bytes"]), int(data["limit_bytes"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -268,19 +293,25 @@ def launcher_processes(agents=AGENTS, proc=Path("/proc"), info=None):
             [entry for entry in os.listdir(proc) if entry.isdigit()]
     except OSError:
         return found
+    uid, root = os.getuid(), os.fspath(proc)
     for entry in entries:
-        directory = proc / entry
+        directory = f"{root}/{entry}"
         try:
             if mac is not None:
-                arguments = mac.cmdline(int(entry)) if mac.owner(int(entry)) == os.getuid() else None
+                arguments = mac.cmdline(int(entry)) if mac.owner(int(entry)) == uid else None
                 if arguments is None:
                     continue
                 argv = [a.decode("utf-8", "surrogateescape") for a in arguments if a]
             else:
-                if directory.stat().st_uid != os.getuid():
+                if os.stat(directory).st_uid != uid:
                     continue
-                argv = [a.decode("utf-8", "surrogateescape") for a in (directory / "cmdline").read_bytes().split(b"\0")
-                        if a]
+                # (text paths, and only a launcher's arguments decoded: the app looks at every process of the
+                # desktop several times a minute - pathlib and the decoding of each one's arguments were most of it)
+                with open(f"{directory}/cmdline", "rb", buffering=0) as stream:
+                    raw = stream.readall()
+                if b"agent_sandbox.py" not in raw:
+                    continue
+                argv = [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0") if a]
         except OSError:
             continue
         for index, token in enumerate(argv[:-1]):
@@ -289,7 +320,7 @@ def launcher_processes(agents=AGENTS, proc=Path("/proc"), info=None):
                 if "--dry-run" in options[:options.index("--")] if "--" in options else "--dry-run" in options:
                     break
                 try:
-                    cwd = (mac.cwd(int(entry)) or "") if mac is not None else os.readlink(directory / "cwd")
+                    cwd = (mac.cwd(int(entry)) or "") if mac is not None else os.readlink(f"{directory}/cwd")
                 except OSError:
                     cwd = ""
                 found.append((int(entry), argv[index + 1], options, cwd))
@@ -1775,9 +1806,14 @@ def kits_detach_args(start, value, restart=False, scope=None):
 
 def restart_agent_args(start, accept=False):
     """`kits restart-agent START --json`: its agent started again inside the running sandbox; ACCEPT: although its
-    agent's start files changed in the workspace (--accept-workspace-changes, the human's word)."""
+    agent's start files changed in the workspace (--accept-workspace-changes, the human's word); a str: the digest of
+    the files the refusal named (WorkspaceChanged.digest), only those (--accepted-changes: security review 092 r3)."""
     if not valid_run(start):
         raise ValueError("not a start's name")
+    if isinstance(accept, str):
+        if not re.fullmatch(r"[0-9a-f]{64}", accept):
+            raise ValueError("not the digest of a refusal's changes")
+        return ["kits", "restart-agent", start, "--accepted-changes", accept, "--json"]
     return ["kits", "restart-agent", start, *(["--accept-workspace-changes"] if accept else []), "--json"]
 
 

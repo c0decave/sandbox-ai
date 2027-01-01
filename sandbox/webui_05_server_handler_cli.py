@@ -157,8 +157,10 @@ def terminal_command(query, runner=None):
             raise Refused(400, "installation is user or system")
         if host == hosts.LOCAL and which:  # (this machine: the installation this service runs from)
             raise Refused(400, "this machine updates the installation this service runs from")
+        downgrade = query.get("allow_downgrade") == "1"  # (chosen on the page after the host refused an older one)
         try:
-            return host, hosts.update_terminal(host, version, **({"installation_": which} if which else {}))
+            return host, hosts.update_terminal(host, version, **({"installation_": which} if which else {}),
+                                               **({"allow_downgrade": True} if downgrade else {}))
         except ValueError as exc:
             raise Refused(400, printable(exc)) from None
     if kind == "uninstall":
@@ -1023,8 +1025,10 @@ def receive_upload(read, size, user):
 
 def uploaded(ident, user=None):
     """The file of the upload IDENT (its path), kept a while longer; Refused (upload-gone) when the service has none
-    of that id (used, dropped, older than UPLOAD_KEPT, another login's)."""
+    of that id (used, dropped, older than UPLOAD_KEPT, another login's: USER, or the login of the request this thread
+    answers)."""
     sweep_uploads()
+    user = user if user is not None else getattr(REQUEST, "user", None)
     with UPLOADS_LOCK:
         entry = UPLOADS.get(ident) if isinstance(ident, str) and UPLOAD_ID.fullmatch(ident) else None
         if entry is None or (user is not None and entry["user"] != user) or not os.path.isfile(entry["path"]):
@@ -1033,9 +1037,16 @@ def uploaded(ident, user=None):
         return entry["path"]
 
 
-def drop_upload(ident):
+def drop_upload(ident, user=None):
+    """The upload IDENT removed (True), if it is there and of USER (or of the login of the request this thread
+    answers): another login's stays."""
+    user = user if user is not None else getattr(REQUEST, "user", None)
     with UPLOADS_LOCK:
-        entry = UPLOADS.pop(ident, None) if isinstance(ident, str) else None
+        entry = UPLOADS.get(ident) if isinstance(ident, str) else None
+        if entry is not None and (user is None or entry["user"] == user):
+            UPLOADS.pop(ident, None)
+        else:
+            entry = None
     if entry:
         with contextlib.suppress(OSError):
             os.unlink(entry["path"])
@@ -1216,12 +1227,11 @@ class Service:
         {"upload": its id, "bytes", "kept_seconds"}; the page then names the id where a route takes one (a session's
         import, a file's place in a sandbox's folder), which removes it."""
         session = self.stream_session("PUT", headers)
-        if headers.get("Transfer-Encoding") or headers.get("Content-Length") is None:
-            raise Refused(400, "send a Content-Length")
-        try:
-            size = int(headers.get("Content-Length"))
-        except ValueError:
-            size = -1
+        lengths = headers.get_all("Content-Length") if hasattr(headers, "get_all") else [headers.get("Content-Length")]
+        if headers.get("Transfer-Encoding") or headers.get("Content-Length") is None or len(set(lengths or [])) > 1:
+            raise Refused(400, "send one Content-Length")
+        length = headers.get("Content-Length").strip()
+        size = int(length) if re.fullmatch(r"[0-9]{1,19}", length) else -1
         if size <= 0:
             raise Refused(400, "an upload is a file with something in it")
         ident, got = receive_upload(read, size, session["user"])
@@ -1331,6 +1341,7 @@ class Service:
                 audit("logout", user=session["user"], address=address)
                 return self.json(200, {"ok": True}, [("Set-Cookie", self.set_cookie("", 0))])
             REQUEST.address = address
+            REQUEST.user = session["user"]  # (an upload is its login's: uploaded, drop_upload)
             # The page in its Debug mode (X-Debug: 1): the commands of this request say their notes of what worked
             # too (launchlog.note: a risk you chose, where to look, what was kept), which the page then shows.
             REQUEST.notes = (headers.get("X-Debug") or "").strip() == "1"
@@ -1366,7 +1377,10 @@ class Service:
             raise Refused(400, "user, password and code are needed")  # (a login without TOTP: an empty code)
         # ADDRESS is the socket's peer (Handler.answer): no X-Forwarded-For is read, there is no trusted proxy to
         # take it from, and a header any client can send would let it choose the address it is throttled as.
-        local = (f"address:{address}", f"address-user:{address}|{user}")
+        # (an IPv6 client by its /64, as its connections are counted: address_key - each address of the /64 it has
+        # whole had a throttle of its own, FREE tries every one)
+        where = address_key(address)
+        local = (f"address:{where}", f"address-user:{where}|{user}")
         # One login check at a time: parallel tries all passed wait() before any failure was counted, so each got a
         # full password and TOTP check (thousands of codes per lockout). scrypt makes one check take ~0.1 s.
         with self.login_lock:
@@ -1418,7 +1432,8 @@ class Service:
         if not (isinstance(password, str) and 0 < len(password) <= 1024) or \
                 not (typed is None or isinstance(typed, str) and len(typed) <= 16):
             raise Refused(400, "password (and then the app's code) are needed")
-        keys = (f"address:{address}", f"address-user:{address}|{user}", f"user:{user}")
+        where = address_key(address)
+        keys = (f"address:{where}", f"address-user:{where}|{user}", f"user:{user}")
         with self.login_lock:
             wait = self.limiter.wait(*keys)
             if wait:
@@ -1569,7 +1584,10 @@ class Service:
 # like must stay readable in the log.
 SECRET_FIELDS = {"password", "passphrase", "passwd", "code", "otp", "totp", "secret", "token", "csrf", "cookie",
                  "authorization", "api_key", "apikey", "auth_key", "private_key", "secret_key", "access_token",
-                 "refresh_token", "client_secret", "session"}
+                 "refresh_token", "client_secret", "session",
+                 # the text of a file the page sends on (vpn add: a WireGuard or OpenVPN configuration with its
+                 # private key, Tor's bridge lines - review 092 web r1)
+                 "file_text", "bridges_text"}
 SECRET_ENDINGS = ("password", "secret", "token", "api_key", "private_key")
 
 
@@ -1578,13 +1596,20 @@ def secret_field(name):
     return name in SECRET_FIELDS or name.endswith(tuple("_" + ending for ending in SECRET_ENDINGS))
 
 
+# A URL's query (or fragment) parameter that carries a secret, in any text the audit log keeps: a pasted login
+# callback's OAuth code, an MCP server's or an LLM provider's ?api_key= (review 092 security r2).
+SECRET_QUERY = re.compile(r"(?i)([?&#;](?:code|token|access_token|id_token|refresh_token|api_key|apikey|key|secret|"
+                          r"client_secret|password|passwd|sig|signature|auth)=)[^&#;\s\"']*")
+
+
 def redacted(data):
-    """DATA for the audit log: the values of fields that hold secrets (secret_field) replaced."""
+    """DATA for the audit log: the values of fields that hold secrets (secret_field) replaced, and in every text the
+    values of a URL's secret parameters (SECRET_QUERY)."""
     if isinstance(data, dict):
         return {k: "***" if secret_field(k) else redacted(v) for k, v in data.items()}
     if isinstance(data, list):
         return [redacted(v) for v in data[:64]]
-    return data if not isinstance(data, str) else data[:500]
+    return data if not isinstance(data, str) else SECRET_QUERY.sub(r"\1***", data[:500])
 
 
 # xterm.js for the terminals (MIT): the versions and SRI hashes the desktop app pins (its vendor/xterm.json).
@@ -1834,13 +1859,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self):
         length = self.headers.get("Content-Length")
+        # A body this service does not read (chunked) or whose length is not one ends the connection with the
+        # refusal: kept open, its bytes were read as the next request (a reverse proxy in front: another request's).
         if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
             self.send(*self.service.error(411, "send a Content-Length"))
             return
-        try:
-            size = int(length or 0)
-        except ValueError:
-            size = -1
+        if len(set(self.headers.get_all("Content-Length") or [])) > 1 or \
+                length is not None and not re.fullmatch(r"[0-9]{1,19}", length.strip()):
+            self.close_connection = True
+            self.send(*self.service.error(400, "one Content-Length, a number of bytes"))
+            return
+        size = int(length or 0)
         if not 0 <= size <= BODY_LIMIT:
             self.send(*self.service.error(413, "too big"))
             self.close_connection = True

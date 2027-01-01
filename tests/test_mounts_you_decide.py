@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import tempfile
 
 import pytest
@@ -57,6 +58,8 @@ def test_sandbox_ais_own_folder_is_given_with_a_warning(host, option):
     sandbox-ai itself"): now given, and the warning names what the agent can change and that read-only is safer."""
     own = host.home / ".local/state/sandbox-ai"
     own.mkdir(parents=True, exist_ok=True)
+    if option == "--state-dir":
+        own.chmod(0o700)  # (a HOME is yours alone: another mode is refused, its chmod offered - launcher r1)
     value = f"{own}:/mnt/own:rw" if option == "--mount" else own
     plan, said = given(host, option, value)
     assert mounted(plan, own)
@@ -123,8 +126,15 @@ def test_xdg_runtime_dir_as_the_workspace_is_given_with_a_warning(host):
 def test_the_launchers_tree_is_given_writable_with_a_warning(host, option):
     tree = ROOT / "sandbox"
     value = f"{tree}:/mnt/launcher:rw" if option == "--mount" else tree
-    plan, said = given(host, option, value)
-    assert mounted(plan, tree)
+    if option == "--state-dir" and stat.S_IMODE(tree.stat().st_mode) != 0o700:
+        # (a HOME is yours alone: a checkout's 0755 tree is refused as the start refused it - its chmod offered;
+        # the warning is said first - review 0.2.92 launcher r1)
+        result = host.run("claude", "--dry-run", option, str(value))
+        assert result.returncode != 0 and "must be owned by you and have mode 0700" in result.stderr, result.stderr
+        plan, said = None, result.stderr
+    else:
+        plan, said = given(host, option, value)
+        assert mounted(plan, tree)
     text = " ".join(line for line in warnings(said) if "sandbox-ai's own launcher" in line)
     assert "the code that runs on your host as you" in text and "read-only" in text, said
 

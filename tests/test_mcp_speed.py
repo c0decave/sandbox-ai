@@ -79,7 +79,8 @@ def test_a_script_that_fails_or_is_not_there_fails_the_same_way(tmp_path):
 
 def test_the_mcp_scripts_run_cached_as_they_run_plain(tmp_path):
     """The two the commands now start through the shim: the same answers as run directly."""
-    for args in (["mcp.py", "--internal-watch"], ["runtime.py", "--internal-mcp-bridge", str(tmp_path / "none.sock")]):
+    for args in (["mcp.py", "--internal-watch"], ["mcp_06_watch_log_reader.py", "--internal-watch"],
+                 ["runtime.py", "--internal-mcp-bridge", str(tmp_path / "none.sock")]):
         plain = run(str(SANDBOX / args[0]), *args[1:])
         cached = run(str(SANDBOX / "runcached.py"), str(SANDBOX / args[0]), *args[1:])
         assert (cached.returncode, cached.stdout, cached.stderr) == (plain.returncode, plain.stdout, plain.stderr)
@@ -88,8 +89,8 @@ def test_the_mcp_scripts_run_cached_as_they_run_plain(tmp_path):
 
 def test_each_connection_and_each_bridge_start_through_the_shim(tmp_path):
     watch = m.watched(tmp_path, "srv", {}, ["podman", "run", "img"])
-    assert watch[:4] == m.cached_script("mcp.py") and watch[4] == "--internal-watch" and watch[-3:] == ["podman", "run",
-                                                                                                        "img"]
+    assert watch[:4] == m.cached_script("mcp_06_watch_log_reader.py") and watch[4] == "--internal-watch" and \
+        watch[-3:] == ["podman", "run", "img"]
 
 
 # --- the wait for the socket ----------------------------------------------------------------------------------------

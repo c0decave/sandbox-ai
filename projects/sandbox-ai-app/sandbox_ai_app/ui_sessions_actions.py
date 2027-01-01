@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt
 
 from .start_tree import id_host, ID_ROLE, KEY_ROLE, KIND_ROLE, row_id
 from .i18n import N_, tr
-from .widgets import ago, busy, report_each, run_each, safe_tooltip, set_enabled, several
-from . import applog, backend, board_follow, canary_pause, l10n, stop_keep, widgets
+from .widgets import ago, report_each, safe_tooltip, set_enabled, several
+from . import applog, backend, board_follow, canary_pause, l10n, row_work, stop_keep, widgets
 from .files import printable, printable_text
 
 from .ui_common import LOCAL
@@ -163,10 +163,19 @@ class SessionActionsMixin:
 
     def selected_starts(self):
         """The starts of the rows selected, top to bottom (hosts' rows and what belongs to a start left out)."""
+        kept = self.__dict__.get("selected_kept")
+        if kept is None:
+            return self.read_selected_starts()
+        if kept[0] is None:
+            kept[0] = self.read_selected_starts()
+        return list(kept[0])
+
+    def read_selected_starts(self):
         rows = getattr(self, "rows", self.instances)
         found = []
-        for item in self.table.every_item():
-            if item.isSelected() and item.data(0, KIND_ROLE) == "start":
+        chosen = getattr(self.table, "selected_in_order", None)
+        for item in chosen() if callable(chosen) else (i for i in self.table.every_item() if i.isSelected()):
+            if item.data(0, KIND_ROLE) == "start":
                 instance = rows.get(item.data(0, KEY_ROLE))
                 if instance is not None and instance not in found:
                     found.append(instance)
@@ -178,6 +187,9 @@ class SessionActionsMixin:
         remote = getattr(instance, "host", LOCAL) != LOCAL
         kind, state = instance.kind, instance.state
         shown = tr(STATE_TITLES.get(state, state))
+        held = row_work.why(self, instance)
+        if held is not None:  # (a command acts on it already: left out, the others go on)
+            return held
         if instance.key.startswith("ended:"):
             return tr("It ended: History… shows what happened to it.")
         if remote and self.stale(instance) is not None:
@@ -217,7 +229,10 @@ class SessionActionsMixin:
             if action not in BULK_ACTIONS:
                 set_enabled(button, False, why)
                 continue
-            able = [instance for instance in starts if self.bulk_why(instance, action) is None]
+            # (a row a command holds is left out without its words: 300 selected, 250 held - 1000 sentences made and
+            # dropped at each command that ended)
+            able = [instance for instance in starts if not row_work.held(self, instance)
+                    and self.bulk_why(instance, action) is None]
             reason = None if able else tr("None of the selected can: {why}", why=self.bulk_why(starts[0], action)) \
                 if starts else why
             set_enabled(button, bool(able), reason,
@@ -226,13 +241,14 @@ class SessionActionsMixin:
         self.update_report_button()
         host = self.host_filter.currentData()
         for key in ("usage", "clean"):
-            set_enabled(self.manage_buttons[key], host is not None,
-                        None if host is not None else tr("Choose a host above (or select a start of the host to clean "
-                                                         "up on)."))
+            why = tr("Choose a host above (or select a start of the host to clean up on).") if host is None else \
+                self.clean_wait(host) if key == "clean" else None
+            set_enabled(self.manage_buttons[key], why is None, why)
 
     def bulk(self, action, found=None, starts=None, again=None, kept=None):
         """ACTION (BULK_ACTIONS) on every selected start it can act on: one question naming them (and those left
-        out, with why), then one after the other in the background; what failed is said together at the end. A stop:
+        out, with why), then side by side in the background (at most widgets.PARALLEL at once, each row held until its
+        own command ended: row_work.each); what failed is said together at the end, in their order. A stop:
         what each got during its run that its project file lacks (FOUND, stop_keep.read_lists) read first, one list
         per start in the one question, saved before each stops. STARTS: the ones selected when Stop was chosen (the
         lists are theirs: a selection changed during the read is not what is asked about)."""
@@ -244,7 +260,7 @@ class SessionActionsMixin:
             stop_keep.with_again(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able
                                                   if i.kind == "session" and i.state == "stopped"],
                                  lambda lists: self.bulk(action, found, starts, lists),
-                                 source=[self.stop_button, *self.session_buttons.values()], runner=background)
+                                 runner=row_work.runner(self, able, run=background))
             return
         if action == "resume" and able and kept is None:
             # What you kept 'always' that their next start does not read (a start with --no-config, another --config):
@@ -252,13 +268,12 @@ class SessionActionsMixin:
             stop_keep.with_kept(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able
                                                  if i.kind == "session" and i.state == "stopped"],
                                 lambda lists: self.bulk(action, found, starts, again, lists),
-                                source=[self.stop_button, *self.session_buttons.values()], runner=background)
+                                runner=row_work.runner(self, able, run=background))
             return
         if action == "stop" and able and found is None:
             stop_keep.with_lists(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able if i.kind != "mcp"],
                                  lambda lists: self.bulk(action, lists, starts),
-                                 source=[self.stop_button, *self.session_buttons.values()],
-                                 runner=background)
+                                 runner=row_work.runner(self, able, run=background))
             return
         if not able:
             applog.log("INFO", "sandboxes", f"{action} of {len(starts)} selected: none of them can")
@@ -341,8 +356,8 @@ class SessionActionsMixin:
             if hosts:
                 self.refresh_remote(hosts)
             stop_keep.said(self)
-        run_each(call, able, owner=self, source=[self.stop_button, *self.session_buttons.values()],
-                 timeout=len(able) * (420 + wait), done=done)
+        # (side by side, each row held until its own command ended: row_work.each; the others stay free)
+        row_work.each(self, able, action, call, timeout=420 + wait, runner=background, done=done)
 
     def bulk_name(self, instance):
         host = getattr(instance, "host", LOCAL)
@@ -461,7 +476,9 @@ class SessionActionsMixin:
             waiting = self.cut_waiting.pop(key, None)
             if waiting is not None:
                 self.cut_start(*waiting)
-        background(call, owner=self, work=True, timeout=backend.CUT_WAIT + 30, done=done)
+        # (no row held, nor the page: the kill switch never waits, and holds nothing back - row_work)
+        row_work.start(self, [], "cut", call, timeout=backend.CUT_WAIT + 30, runner=background, done=done,
+                       what=f"sandbox-ai net cut {mode} for {key[1]}" + (f" on {key[0]}" if key[0] != LOCAL else ""))
 
     def cut_finished(self, batch, instance, result, error):
         """One sandbox of BATCH (one choice in the menu) is done; once all are, what failed and what holds is said."""
@@ -721,8 +738,9 @@ class SessionActionsMixin:
             if keep is not None:
                 stop_keep.save_first(self.sai, *keep)
             return self.sai.host_run(instance.host, *args, timeout=seconds)
-        background(run, owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()],
-                   timeout=seconds + 120, done=done)
+        # (its row held, not the page: another start's command runs beside it - row_work)
+        row_work.start(self, [instance], action, run, timeout=seconds + 120, runner=background, done=done,
+                       what=f"sandbox-ai {action} {instance.name} on {instance.host}")
 
     def update_credentials_button(self, instance):
         """Secrets and logins…: of the selected start's host, named ("… on HOST…" for another host)."""
@@ -966,8 +984,8 @@ class SessionActionsMixin:
             self.command_done(tr("Delete"), result, error)
             if host != LOCAL:
                 self.refresh_remote([host])
-        background(work, owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()],
-                   timeout=600, done=done, what=f"stop and delete {name}" + (f" on {host}" if host != LOCAL else ""))
+        row_work.start(self, [instance], "stop-delete", work, timeout=600, runner=background, done=done,
+                       what=f"stop and delete {name}" + (f" on {host}" if host != LOCAL else ""))
         return True
 
     def start_fix(self, instance, button, why, restart=False):
@@ -1069,8 +1087,10 @@ class SessionActionsMixin:
             self.folders_known.pop(instance.key, None)
             self.folders_waiting.setdefault(instance.key, []).append(opened)
             self.read_folders(instance)
-        background(lambda: self.sai.host_run(host, "gc", "--unpack", instance.name, timeout=600), owner=self,
-                   work=True, timeout=660, done=done)
+        row_work.start(self, [instance], "unpack",
+                       lambda: self.sai.host_run(host, "gc", "--unpack", instance.name, timeout=600), timeout=660,
+                       runner=background, done=done,
+                       what=f"sandbox-ai gc --unpack {instance.name}" + (f" on {host}" if host != LOCAL else ""))
         return True
 
     def copy_session_folder(self, instance):
@@ -1211,14 +1231,25 @@ class SessionActionsMixin:
         return self.operator_request(instance)
 
     def update_buttons(self):
+        """The buttons as the row (or rows) selected and what runs on them say. The rows selected are read once for
+        all of them (300 selected: the kill switch's, the report's and the bulk buttons each read them; each command
+        of the 300 that ended did - performance round 0.2.92, app pages p2)."""
+        self.selected_kept = [None]
+        try:
+            self.buttons_now()
+        finally:
+            self.selected_kept = None
+
+    def buttons_now(self):
         instance = self.current()
         self.update_cut_button()  # never held back by another command: the kill switch must act at once
         self.update_board_button()  # (it changes nothing: never held back either)
         self.update_credentials_button(None if self.several() else instance)
-        if busy(self):
-            # A command runs: its buttons stay greyed out until it is done; a row of another host never keeps
-            # the buttons of the row chosen before (they would act on this machine). Rename, History and Clean up
-            # follow the row chosen, so they wait too (they would act on a row the running command may change).
+        if row_work.page_busy(self):
+            # A command that is no row's runs (Clean up, a live change ...): its buttons stay greyed out until it is
+            # done; a row of another host never keeps the buttons of the row chosen before (they would act on this
+            # machine). Rename, History and Clean up follow the row chosen, so they wait too (they would act on a row
+            # the running command may change). A row's own command (row_work) holds only that row: below.
             if instance is not None and getattr(instance, "host", "local") != "local":
                 for button in [*self.run_buttons, *self.session_buttons.values(), self.stop_button,
                                self.resume_with_button, self.restart_button]:
@@ -1228,6 +1259,14 @@ class SessionActionsMixin:
             return
         if self.several():
             self.update_bulk_buttons()
+            return
+        if row_work.doing(self, instance) is not None:
+            # A command acts on this row (stopping…, starting…): its buttons wait for it, the other rows' do not.
+            self.update_manage_buttons(instance)
+            row_work.hold_row(self, instance, [
+                *self.run_buttons, *self.session_buttons.values(), self.stop_button, self.resume_with_button,
+                self.restart_button, *self.transfer_buttons.values(), self.manage_buttons["rename"],
+                self.manage_buttons["history"]])
             return
         none = self.no_start()
         if instance is not None and getattr(instance, "host", "local") != "local":
@@ -1298,7 +1337,9 @@ class SessionActionsMixin:
                None if state in ("running", "paused", "stopped", "orphaned") else
                tr("Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))
         set_enabled(self.resume_with_button, why is None, why)
-        set_enabled(self.restart_button, *self.restart_why(instance, kind, state, none))
+        # (no GONE here: it was given "Select a row first." - always a text - so a session of this machine never had
+        # its Restart: greyed with that reason, 0.2.92)
+        set_enabled(self.restart_button, *self.restart_why(instance, kind, state))
         self.restart_titled(instance)
         self.update_transfer_buttons(instance)
         if instance is None:

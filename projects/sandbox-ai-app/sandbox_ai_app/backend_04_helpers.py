@@ -146,11 +146,13 @@ class AgentsRefused(ValueError):
 class WorkspaceChanged(ValueError):
     """`kits restart-agent` refused: files its agent runs or reads at a start changed in the workspace since the start
     (sandbox-ai's JSON code "workspace-changes", security review G-02). FILES: "PATH (added|changed|removed)" each;
-    the human may look at them and start it again with --accept-workspace-changes."""
+    the human may look at them and start it again with --accept-workspace-changes. DIGEST: the refusal's digest of
+    those files (0.2.92: the accept names it, --accepted-changes, so that one added since is never accepted unseen)."""
 
-    def __init__(self, text, files):
+    def __init__(self, text, files, digest=None):
         super().__init__(text)
         self.files = list(files)
+        self.digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
 
 class HostTooOld(ValueError):
@@ -926,6 +928,9 @@ NEEDS_CONFIRM = {
     "browser-stop": "stopping the browser ends its open pages, and with a fresh profile its cookies and history go",
 }
 APP_NEEDS_CONFIRM = {
+    # Hosts › Update: a host's own update refused a release older than the one installed - installed anyway with
+    # --allow-downgrade (review 0.2.92 app1 r2)
+    "host-downgrade": "an older release installed on a host than the one there",
     # Settings › Preset folders: one sandboxes can write, refused by the host without --writable (the web asks its
     # own question on that refusal: preset_dir_add's confirm_writable)
     "preset-dir-writable": "a preset folder sandboxes can write: an agent there could change what a preset of it "

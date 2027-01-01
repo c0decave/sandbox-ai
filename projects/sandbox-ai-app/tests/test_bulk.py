@@ -1,5 +1,6 @@
 """Several rows chosen at once (Ctrl+click, Shift+click) and what acts on all of them: one question naming them, then
-each in turn in the background, what failed said together at the end; buttons for one row wait meanwhile."""
+side by side in the background (0.2.92: test_sessions_parallel), what failed said together at the end; buttons for
+one row wait meanwhile."""
 import os
 import threading
 
@@ -72,7 +73,8 @@ def test_several_starts_stop_pause_and_delete_at_once(window, monkeypatch, wait)
     assert question.startswith("Stop these 3 starts?") and "- web on ct1" in question
     assert wait(lambda: not widgets.busy(page), 15)
     stops = [call for call in calls if "stop" in call or call[0] == "mcp"]
-    assert stops == [("call", "session", "stop", "work"), ("mcp", "fetch"), ("ct1", "stop", "web")], calls
+    # (side by side since 0.2.92: in any order)
+    assert sorted(stops) == [("call", "session", "stop", "work"), ("ct1", "stop", "web"), ("mcp", "fetch")], calls
     title, text, _ = widgets.SHOWN[-1]
     assert title == "Stop" and text.startswith("1 of 3 failed:") and "web on ct1: ssh: gone" in text
     # Pause: the MCP server is left out, and the question says why
@@ -89,7 +91,7 @@ def test_several_starts_stop_pause_and_delete_at_once(window, monkeypatch, wait)
     assert "Left out:" in widgets.SHOWN[0][1] and "- fetch: An MCP server only stops." in widgets.SHOWN[0][1]
     assert wait(lambda: other.is_set() and not widgets.busy(page))
     pauses = [call for call in calls if "pause" in call]
-    assert pauses == [("call", "session", "pause", "work"), ("ct1", "pause", "web")], calls
+    assert sorted(pauses) == [("call", "session", "pause", "work"), ("ct1", "pause", "web")], calls
 
 
 def test_several_selected_starts_stay_selected_when_the_list_changes(window, monkeypatch, wait):

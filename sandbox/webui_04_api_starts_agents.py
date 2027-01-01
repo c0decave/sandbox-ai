@@ -867,6 +867,11 @@ class Api(ApiChanges, ApiSettings):
         if which not in (None, "user", "system"):
             raise Refused(400, "installation is user or system (or null: the one the host's commands run)")
         chosen = {"installation": which} if which else {}
+        # {"allow_downgrade": true}: a release older than the installed one taken too (hosts update --allow-downgrade)
+        # - once the human chose it after the answer's "fix": "downgrade" (review 092 web r2, F8: it was a line to copy)
+        downgrade = body.get("allow_downgrade", False)
+        if downgrade not in (True, False):
+            raise Refused(400, "allow_downgrade is true or false")
         if sudo not in (None, True, False):
             raise Refused(400, "sudo is true, false or null (the host's setting)")
         if from_here not in (True, False):
@@ -878,8 +883,9 @@ class Api(ApiChanges, ApiSettings):
             # this machine's copy onto the host, as hosts install --from-here does: asked first like an install
             if name == hosts.LOCAL:
                 raise Refused(400, "this machine updates with: sandbox-ai update")
-            if version is not None:
-                raise Refused(400, "from_here installs this machine's version; version is for the signed release")
+            if version is not None or downgrade:
+                raise Refused(400, "from_here installs this machine's version; version and allow_downgrade are for the "
+                                   "signed release")
             entry = hosts_file().get(name)
             if entry is None:
                 raise Refused(404, "no such host", code="no-host", params={"host": name})
@@ -901,6 +907,10 @@ class Api(ApiChanges, ApiSettings):
         if fix:
             confirmed(body, "host-install", f"{name}: git pull --ff-only in its checkout, then ./install.sh --from .")
             chosen["fix"] = True
+        if downgrade:
+            confirmed(body, "host-install", f"{name}: {f'the release {version}' if version else 'the newest release'}, "
+                                            "although it is older than the installed one")
+            chosen["allow_downgrade"] = True
         try:
             return self.updater(name, version, sudo, **chosen)
         except ValueError as exc:
@@ -2190,8 +2200,10 @@ class Api(ApiChanges, ApiSettings):
         if not isinstance(restart, bool):
             raise Refused(400, "restart is true or false")
         confirmed(body, "mcp-restart" if restart else "mcp-attach", f"{name} to {start}")
-        # ("again", "take_kept": the answers to what the restart releases again and takes in, as Resume's)
-        return self.answered(self.json_of, params["host"], ["mcp", "attach", name, start, "--json",
+        # ("again", "take_kept": the answers to what the restart releases again and takes in, as Resume's; a refusal -
+        # its own JSON, exit status 1: the start gone meanwhile, only a restart gives it - is said, never "attached":
+        # review 0.2.92 web r3)
+        return self.answered(self.live_json, params["host"], ["mcp", "attach", name, start, "--json",
                                                            *(["--restart"] if restart else []),
                                                            *restart_words(body, restart)], timeout=300)
 
@@ -2240,13 +2252,15 @@ class Api(ApiChanges, ApiSettings):
                              for row in rows if isinstance(row, dict) and row.get("ready") is True
                              and isinstance(row.get("template"), str)] if isinstance(rows, list) else []}
 
-    def live_json(self, host, args, timeout=120):
+    def live_json(self, host, args, timeout=120, own=()):
         """The JSON of a live change (kits, plugins, MCP servers) - or, when the host's sandbox-ai answered with its
         refusal as JSON ({"ok": false, "error"}), that refusal as the page's: a start that is stopped or paused with
         its code (start-stopped, start-paused: the page resumes it and does the same again), never an answer that
-        reads as done (live audit r6, G11)."""
+        reads as done (live audit r6, G11). OWN: the refusal codes the caller's page reads itself (returned as they
+        came)."""
         found = self.json_of(host, args, timeout=timeout)
-        if isinstance(found, dict) and found.get("ok") is False and isinstance(found.get("error"), str):
+        if isinstance(found, dict) and found.get("ok") is False and isinstance(found.get("error"), str) \
+                and found.get("code") not in own:
             # (only a restart gives it - macOS takes no MCP server while it runs: the restart as the host named it,
             # for the page's "Restart with it"; never its line to copy - live round 7, H2)
             words = found.get("restart")
@@ -2336,7 +2350,7 @@ class Api(ApiChanges, ApiSettings):
             if not (isinstance(plugin, str) and PLUGIN_ID.fullmatch(plugin)):
                 raise Refused(400, "a plugin is NAME@MARKETPLACE", code="bad-plugin")
             confirmed(body, "kits-detach", f"the plugin {plugin} from {start}")
-            return self.json_of(params["host"], ["plugins", "detach", start, plugin, *flags], timeout=120)
+            return self.live_json(params["host"], ["plugins", "detach", start, plugin, *flags], timeout=120)
         name, kind = body.get("name"), body.get("kind")
         if not (isinstance(name, str) and LIVE_ENTRY.fullmatch(name)):
             raise Refused(400, "name is the skill, subagent or command (its file name), or the kit")
@@ -2348,8 +2362,10 @@ class Api(ApiChanges, ApiSettings):
         if part not in (None, "", "this-run", "whole-kit"):
             raise Refused(400, "part is this-run or whole-kit")
         confirmed(body, "kits-detach", f"{name} from {start}")
-        return self.json_of(params["host"], ["kits", "detach", start, name, *([f"--kind={kind}"] if kind else []),
-                                             *([f"--{part}"] if part else []), *flags], timeout=120)
+        # (its refusal - one part of a kept kit asks --this-run or --whole-kit - is the page's question, never an
+        # answer that reads as "taken out": review 092 web r2, F2)
+        return self.live_json(params["host"], ["kits", "detach", start, name, *([f"--kind={kind}"] if kind else []),
+                                               *([f"--{part}"] if part else []), *flags], timeout=120)
 
     def agent_restart(self, params, body):
         """sandbox-ai kits restart-agent START --json: the agent of the running start started again in its tmux window,
@@ -2358,8 +2374,28 @@ class Api(ApiChanges, ApiSettings):
         start = start_name(params["name"])
         confirmed(body, "agent-restart", start)
         # (the human looked at the workspace's changed agent settings it named, and starts it again all the same)
-        accept = ["--accept-workspace-changes"] if body.get("accept_workspace_changes") is True else []
-        return self.json_of(params["host"], ["kits", "restart-agent", start, *accept, "--json"], timeout=120)
+        # ... and exactly the changes it was shown ("changes_digest", the refusal's "digest"): one the agent added or
+        # wrote again while the list was read is named instead of accepted unseen (security review 092 r3, T1); a host
+        # before 0.2.92 names no digest, the page then sends none
+        digest = body.get("changes_digest")
+        if digest is not None and not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise Refused(400, "changes_digest is the refusal's digest (64 hex digits)")
+        accept = [] if body.get("accept_workspace_changes") is not True else \
+            ["--accepted-changes", digest] if digest else ["--accept-workspace-changes"]
+        # (refused for the agent settings changed in the workspace: {"ok": false, "code": "workspace-changes",
+        # "changes"} for the page, which names them and starts it again only when asked; any other refusal is said -
+        # never "started again": review 092 web r2, F3)
+        found = self.live_json(params["host"], ["kits", "restart-agent", start, *accept, "--json"], timeout=120,
+                               own=("workspace-changes",))
+        if isinstance(found, dict) and found.get("ok") is False:
+            listed = found.get("changes") if isinstance(found.get("changes"), list) else []
+            changes = [{"path": printable(str(c.get("path") or ""))[:300],
+                        "change": printable(str(c.get("change") or ""))[:40]} for c in listed[:50] if isinstance(c, dict)]
+            digest = found.get("digest") if isinstance(found.get("digest"), str) and \
+                re.fullmatch(r"[0-9a-f]{64}", found["digest"]) else None
+            return {"ok": False, "code": "workspace-changes", "error": printable(str(found["error"]))[:1200],
+                    "changes": changes, **({"digest": digest} if digest else {})}
+        return found
 
     # -- more agents while a start runs: their JSON as sandbox-ai gives it ({"ok": false, "error", "code", "restart"}
     # when it refuses: the page says it, and offers the restart it names only on the human's word) --
@@ -2442,7 +2478,7 @@ class Api(ApiChanges, ApiSettings):
         runs on). Its JSON as sandbox-ai gives it."""
         name = start_name(params["name"])
         confirmed(body, "browser-stop", f"the browser beside {name}")
-        return self.agents_json(params["host"], ["browser", "stop", "--json", "--", name], 120)
+        return self.live_json(params["host"], ["browser", "stop", "--json", "--", name], 120)  # (refused: said, F4)
 
     def service_add(self, params, body):
         """sandbox-ai service add START SPEC --json: {"spec": NAME[:KEY=VALUE,...]} as --service takes it (sandbox-ai
@@ -2476,13 +2512,14 @@ class Api(ApiChanges, ApiSettings):
         name = body.get("name")
         if not (isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", name)):
             raise Refused(400, "name is a service's name")
-        return self.agents_json(params["host"], ["service", "restart", "--json", "--", start_name(params["name"]),
-                                                 name], 300)
+        # (a refusal - the start stopped meanwhile, no such service - is said, never "restarted": review 092 web r2)
+        return self.live_json(params["host"], ["service", "restart", "--json", "--", start_name(params["name"]),
+                                               name], 300)
 
     def service_files(self, params, body):
         """sandbox-ai service files START --json: the files the start's services wrote (files=: the pcap service's
         captures); each comes down through GET .../starts/NAME/service-file?name=FILE."""
-        return self.agents_json(params["host"], ["service", "files", "--json", "--", start_name(params["name"])], 120)
+        return self.live_json(params["host"], ["service", "files", "--json", "--", start_name(params["name"])], 120)
 
     def service_logs(self, params, body):
         """sandbox-ai logs START --service NAME --lines N --json: what the service's container wrote."""
@@ -2491,8 +2528,8 @@ class Api(ApiChanges, ApiSettings):
             raise Refused(400, "name is a service's name")
         if type(lines) is not int or not 0 < lines <= 5000:
             raise Refused(400, "lines is 1 to 5000")
-        return self.agents_json(params["host"], ["logs", start_name(params["name"]), "--service", name, "--lines",
-                                                 str(lines), "--json"], 120)
+        return self.live_json(params["host"], ["logs", start_name(params["name"]), "--service", name, "--lines",
+                                               str(lines), "--json"], 120)
 
     def agents_remove(self, params, body):
         """sandbox-ai agents remove START AGENT [--helper] --json: an agent added while it runs, ended."""

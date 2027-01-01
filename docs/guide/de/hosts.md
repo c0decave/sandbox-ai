@@ -482,7 +482,8 @@ Terminal, das eine andere ausführt, wird genannt.
 eigenes `sandbox-ai update` aus: das Update von install.sh, geprüft gegen die
 Release-Schlüssel der Installation dort, als dieselbe Art Installation. Es
 zeigt pro Host die alte und die neue Version, was schiefging, und eine
-Zusammenfassung; `--version X.Y.Z` wählt ein Release, `--jobs N` aktualisiert
+Zusammenfassung; `--version X.Y.Z` wählt ein Release (ein älteres als das
+installierte: mit `--allow-downgrade`, auf einem Terminal einmal gefragt), `--jobs N` aktualisiert
 N Hosts gleichzeitig, `--json` ist für Programme. `hosts list` zeigt die
 Version jedes Hosts und ob ein neueres Release da ist (das eigene `update
 --check` des Hosts, 10 Minuten gemerkt; `--refresh` fragt sofort, `--cached`

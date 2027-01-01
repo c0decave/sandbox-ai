@@ -516,6 +516,7 @@ def stopped_session(host, name="web", extra=()):
     """A stopped kept session NAME of HOST (its HOME kept), its workspace the host's; EXTRA: further saved options."""
     directory = host.home / ".local/state/sandbox-ai/sessions" / name
     (directory / "home").mkdir(parents=True)
+    (directory / "home").chmod(0o700)  # (as sessions make it: the launcher refuses a HOME of another mode, r1 F8)
     workspace = str(host.workspace.resolve())
     (directory / "session.json").write_text(json.dumps({
         "agent": "claude", "options": ["--workspace", workspace, *extra], "agent_args": [], "backend": "podman",

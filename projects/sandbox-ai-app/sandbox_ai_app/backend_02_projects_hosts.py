@@ -34,6 +34,41 @@ def ssh_said(text):
     return None
 
 
+# The Sessions page asks each session's folder at every look (its row's tooltip): 1500 starts were 1500 session_dir
+# calls, Path joins and character checks a look (20 ms of the GUI thread). Kept: {(module, its root, id): folder}, at
+# most FOLDERS_KEPT (then begun anew). Performance round 0.2.92 (app pages).
+_session_dirs, FOLDERS_KEPT = {}, 4096
+
+
+def local_session_dir(sessions, name):
+    """str(SESSIONS.session_dir(NAME)) (sandbox-ai's sessions module), kept while its root() (XDG_STATE_HOME, HOME)
+    stays; raises as session_dir does for a name it does not take."""
+    root = getattr(sessions, "root", None)
+    key = (id(sessions), root(), name) if callable(root) and isinstance(name, str) else None
+    found = _session_dirs.get(key) if key is not None else None
+    if found is None:
+        found = str(sessions.session_dir(name))
+        if key is not None:
+            if len(_session_dirs) >= FOLDERS_KEPT:
+                _session_dirs.clear()
+            _session_dirs[key] = found
+    return found
+
+
+def clean_folder(directory):
+    """True when DIRECTORY (a path of this machine or a host's, which may go onto the clipboard) has no control
+    character - a line break would paste as a second command in a terminal -, no NUL, no C1 control, no Unicode line
+    or paragraph separator."""
+    return _clean_folder(directory) if len(directory) <= 1024 else _folder_is_clean(directory)
+
+
+def _folder_is_clean(directory):
+    return not any(unicodedata.category(ch) == "Cc" or ch in "\u2028\u2029" for ch in directory)
+
+
+_clean_folder = functools.lru_cache(maxsize=4096)(_folder_is_clean)
+
+
 class SandboxAIProjects:
     """Projects, kits, secrets, settings, remote hosts, checkpoints, storage, defaults and profiles of SandboxAI."""
 
@@ -927,16 +962,13 @@ class SandboxAIProjects:
         directory = None
         if (getattr(instance, "host", "local") or "local") == "local":
             try:
-                directory = str(self.module("sessions").session_dir(instance.ident or instance.name))
+                directory = local_session_dir(self.module("sessions"), instance.ident or instance.name)
             except Exception:  # noqa: BLE001 - not a name sandbox-ai takes: what its record says
                 directory = record.get("directory")
         else:
             directory = record.get("directory")
-        # (a path of another host goes onto the clipboard: no control character - a line break would paste as a second
-        # command in a terminal -, not NUL, not the C1 controls, not the Unicode line and paragraph separators)
-        clean = isinstance(directory, str) and not any(unicodedata.category(ch) == "Cc" or ch in "\u2028\u2029"
-                                                       for ch in directory)
-        return directory if clean and directory.startswith("/") else None
+        return directory if isinstance(directory, str) and directory.startswith("/") and clean_folder(directory) \
+            else None
 
     def start_folders(self, instance, scan=None):
         """The folders of the start INSTANCE for the Files page, as `sandbox-ai list --folders --json` on its host lists
@@ -2156,8 +2188,8 @@ class SandboxAIProjects:
                                 read_at=ended - min(1.0, ended - started) if stamp else started)
 
     def limits_shown(self, run, host="local"):
-        """{"memory", "memory_high", "cpus", "pids", "swap", "swap_used"} (None: no limit, or not known; swap 0: no
-        swap allowed) of the running sandbox RUN on HOST, from `sandbox-ai limits RUN --show --json`; numbers only are
+        """{"memory", "memory_high", "cpus", "pids", "swap", "swap_used", "keep", "kept"} (None: no limit, or not known;
+        swap 0: no swap allowed) of the running sandbox RUN on HOST, from `sandbox-ai limits RUN --show --json`; numbers only are
         taken (a sandbox-ai before 0.2.91 says no swap: None). ValueError: not answered."""
         if not valid_run(run):
             raise ValueError("invalid run")
@@ -2171,6 +2203,12 @@ class SandboxAIProjects:
         for key in ("swap", "swap_used"):  # (0 is a value here: no swap allowed, none used)
             value = data.get(key)
             found[key] = value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+        # (0.2.92: "keep" - a kept start, whose later starts --keep can give the new limits -, "kept": its saved ones;
+        # a sandbox-ai before has neither: None, nothing offered to keep)
+        found["keep"] = data["keep"] if isinstance(data.get("keep"), bool) else None
+        kept = data.get("kept") if isinstance(data.get("kept"), dict) else {}
+        found["kept"] = {key: value for key, value in kept.items() if key in ("memory", "swap", "cpus", "pids")
+                         and isinstance(value, str) and re.fullmatch(r"none|[0-9]+(\.[0-9]+)?[kmgtKMGT]?", value)}
         return found
 
     def review_home(self, name, host="local"):
@@ -2272,12 +2310,15 @@ class SandboxAIProjects:
         where it is shown), never its raw usage line."""
         status, out, err = self.host_run(name, *args, timeout=timeout)
         try:
-            return json.loads(out)
+            data = json.loads(out)
         except (ValueError, RecursionError):
             found = self.too_old_error(name, (status, out, err), args[:2]) if too_old else None
             if found is not None:
                 raise found from None
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
+        if status and own_refusal(data):  # (its refusal as JSON, exit 1 - `images --json` without Podman: never the answer)
+            raise ValueError(printable_text(data["error"]).strip()[-500:])
+        return data
 
     def host_receive_rules(self, name, rules):
         """The ruleset RULES (a dict: a board's project ruleset) copied to host NAME over its SSH connection
@@ -2354,18 +2395,23 @@ class SandboxAIProjects:
         except (TypeError, ValueError):
             return False
 
-    def host_update(self, name, sudo=None, from_here=False, installation=None):
+    def host_update(self, name, sudo=None, from_here=False, installation=None, allow_downgrade=False):
         """The result of `sandbox-ai hosts update NAME --json` ({"before", "after", "changed", "error",
-        "needs_sudo", "needs_password", "notes", "fixed", "installation"}); SUDO None: the host's own setting.
+        "needs_sudo", "needs_password", "notes", "fixed", "installation", "fix"}); SUDO None: the host's own setting.
         FROM_HERE: with this machine's copy, as the same kind of installation (--from-here), instead of the host's
         signed update. INSTALLATION: "user" or "system" (--installation; None: the one the host's commands run).
-        Its status is read again by hosts update itself; what was kept of its commands' options is dropped."""
+        ALLOW_DOWNGRADE: a release older than the installed one is taken too (--allow-downgrade, once the human chose
+        it after "fix": "downgrade"). Its status is read again by hosts update itself; what was kept of its commands'
+        options is dropped."""
         if from_here and name == "local":
             raise ValueError("this machine updates with: sandbox-ai update")
+        if from_here and allow_downgrade:
+            raise ValueError("--from-here installs this machine's version; --allow-downgrade is for the signed release")
         if installation not in (None, "user", "system"):
             raise ValueError("the installation is user or system")
         args = ["hosts", "update", name, "--json", *(["--sudo"] if sudo else ["--no-sudo"] if sudo is False else []),
-                *(["--from-here"] if from_here else []), *(["--installation", installation] if installation else [])]
+                *(["--from-here"] if from_here else []), *(["--installation", installation] if installation else []),
+                *(["--allow-downgrade"] if allow_downgrade else [])]
         hosts = self.module("hosts")
         timeout = max(hosts.UPDATE_TIMEOUT, getattr(hosts, "INSTALL_TIMEOUT", 0) if from_here else 0) + 60
         try:
@@ -2473,12 +2519,13 @@ class SandboxAIProjects:
         """argv of the same installation in a terminal tab, where sudo on the host may ask for its password."""
         return self.command(*self.host_install_args(name, mode, prefix, sudo, source, version))
 
-    def host_update_terminal(self, name, installation=None):
-        """argv of host NAME's update in a terminal tab, where sudo may ask for its password (INSTALLATION: as
-        host_update's)."""
+    def host_update_terminal(self, name, installation=None, allow_downgrade=False):
+        """argv of host NAME's update in a terminal tab, where sudo may ask for its password (INSTALLATION,
+        ALLOW_DOWNGRADE: as host_update's)."""
+        extra = {"allow_downgrade": True} if allow_downgrade else {}
         if installation is None:
-            return list(self.module("hosts").update_terminal(name))
-        return list(self.module("hosts").update_terminal(name, installation_=installation))
+            return list(self.module("hosts").update_terminal(name, **extra))
+        return list(self.module("hosts").update_terminal(name, installation_=installation, **extra))
 
     def checked(self, *args, timeout=120):
         status, out, err = self.call(*args, timeout=timeout)

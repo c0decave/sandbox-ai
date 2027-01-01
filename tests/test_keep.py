@@ -438,8 +438,9 @@ def test_stop_all_asks_for_each_start_before_it_ends(monkeypatch):
                                                              {"name": "b", "kind": "session", "state": "orphaned"}])
     monkeypatch.setattr(starts, "act", lambda command, name, out, **k: calls.append((command, name)) or 0)
     assert starts.stop_all(lambda line: None, yes=True, inside=False, keep=True) == 0
-    # (an orphaned run's supervisor is gone: nothing to ask about it)
-    assert calls == [("keep", "a", True), ("stop", "a"), ("stop", "b")]
+    # (an orphaned run's supervisor is gone: nothing to ask about it; each asked before the stops, which run side by
+    # side)
+    assert calls[0] == ("keep", "a", True) and sorted(calls[1:]) == [("stop", "a"), ("stop", "b")]
 
 
 def test_net_stop_and_session_stop_ask_too(monkeypatch, tmp_path):

@@ -130,7 +130,8 @@ def test_podman_stats_raw_and_printed():
         {"Name": "agent-codex-9999-agent", "CPUNano": 9, "MemUsage": 9}])
     found = m.stats_counters(raw, "agent-claude-1234-", clock=lambda: 5.0)
     assert found["cpu_usec"] == 4_000_000 and found["mem"] == 2 * GIB and found["mem_lim"] == 8 * GIB
-    assert found["rx_bytes"] == 101 and found["wbytes"] == 20 and found["pids"] == 10 and found["source"] == "podman"
+    # (the network once: the containers of a pod share its network namespace - the highest, never their sum)
+    assert found["rx_bytes"] == 100 and found["wbytes"] == 20 and found["pids"] == 10 and found["source"] == "podman"
     printed = json.dumps([{"name": "agent-claude-1234-agent", "cpu_percent": "150.5%", "mem_usage": "1.5GB / 8GB",
                            "net_io": "1.2kB / 648B", "block_io": "4MiB / 0B", "pids": "12"}])
     found = m.stats_counters(printed, "agent-claude-1234-")

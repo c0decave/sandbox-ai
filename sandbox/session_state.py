@@ -294,6 +294,28 @@ def add_workspace(exporter, prefix, found):
     return {"host": workspace, "files": exporter.files - files, "bytes": exporter.bytes - before}
 
 
+HOME_RECORD = "home-record"  # in an archive: the record of the HOME's start files at its last start (home_review)
+
+
+def add_home_record(s, exporter, prefix, key):
+    """The record of the session KEY's HOME at its last start (home_review.carried: what its next resume compares the
+    HOME with) into PREFIX/HOME_RECORD, which an import keeps (review 092 sessions r2, G1); a text that holds a key
+    is left out without --include-secrets. {"recorded", "files", "texts_left_out"} or None."""
+    data = s.load(key)
+    if not s.keeps_home(data) or s.own_home(data):
+        return None
+    found = s.home_review().carried(s.session_dir(key), None if exporter.include_secrets else (
+        lambda text: si().secret_content(text.encode("utf-8", "replace")[:si().SCAN_BYTES])))
+    if found is None:
+        return None
+    manifest, left_out = found
+    # (what the export leaves out of the HOME - its canaries, which the other end plants anew, a login without
+    # --include-secrets - is not there at the other end: its first resume named each "removed" - review 092 r3)
+    manifest = s.home_review().without(manifest, getattr(exporter, "home_left", ()))
+    exporter.add_bytes(f"{prefix}/{HOME_RECORD}/{s.home_review().MANIFEST}", json.dumps(manifest).encode())
+    return {"recorded": manifest.get("recorded"), "files": len(manifest["files"]), "texts_left_out": left_out}
+
+
 def tcp_of(details):
     with contextlib.suppress(Exception):  # noqa: BLE001 - not an address: not carried
         return module("net").tcp_text(details["address"], int(details["port"]))
@@ -387,6 +409,8 @@ def parts_for(s, key, with_workspace=False, checkpoints=True, memory=True, plan=
         parts["memory"] = add_memory(exporter, prefix, found) if memory else None
         parts["checkpoints"] = add_checkpoints(exporter, prefix, found) if checkpoints else None
         parts["workspace"] = add_workspace(exporter, prefix, found) if with_workspace else None
+        # (the record its next resume compares the HOME with: not in a check's light archive, which holds no HOME)
+        parts["home_record"] = add_home_record(s, exporter, prefix, key) if memory else None
         # (which session this is, for a machine that gets it twice: transfer_places.py)
         parts["origin"] = module("transfer_places").origin_of(key, s.load(key))
         parts["home_machines"] = home_machines(s, key)
@@ -1453,6 +1477,8 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         else:
             (directory / "home").mkdir(mode=0o700)
         os.chmod(directory / "home", 0o700)
+        if not check:  # (what its first resume here compares the HOME with: G1)
+            s.home_review().adopt(top / HOME_RECORD, directory)
         # Its links (links.json: transfer_links.py) are made last, into folders this import made: the HOME's now,
         # its workspace's once its files are placed. Never at a check.
         links, link_records = module("transfer_links"), []

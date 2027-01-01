@@ -110,7 +110,8 @@ four groups:
   osv-malicious*. Also here: secrets/ (encrypted files), kits, endpoints/, dns-lists/, burp/, MCP root filesystems,
   the toolchain store, videos and (planned) image archives. Some of these are many GiB.
 - **cache** `~/.cache/sandbox-ai/`: the pyz/AppImage extracted trees (currently running code), update-previous (the
-  rollback copy of a package), completion parser cache, hosts-status.json, `run/` socket fallback.
+  rollback copy of a package), completion parser cache, hosts-status.json, build-hashes.json (images.py), `run/`
+  socket fallback.
 - **runtime** `$XDG_RUNTIME_DIR/sandbox-ai/`: SSH control masters (ssh/, fwd/), approvals-watchers, the secrets
   unlock agent's socket. On macOS this is `~/Library/Caches/sandbox-ai/{ssh,fwd,secrets}` (hosts.py:310-360,
   secret_store.py:1399-1455). Socket paths are length-limited (104 bytes on macOS).

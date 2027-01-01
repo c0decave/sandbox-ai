@@ -4,6 +4,20 @@ also on a host and its sandboxes.
 See texts/__init__.py: the parts are merged in order; a key may be in one part only."""
 
 TEXTS = {
+    # Agent logins: Start the agent again, asked first (0.2.92)
+    'Start the agent of {name} again inside the sandbox now? What it does right now ends, its conversation continues.': {
+        'en': 'Start the agent of {name} again inside the sandbox now? What it does right now ends, its conversation continues.',
+        'de': 'Den Agenten von {name} jetzt in der Sandbox neu starten? Was er gerade tut, endet; sein Gespräch geht weiter.'},
+    # == the Canaries tab: Resume… of a start that ended under the canary's pause (review 0.2.92 app2 r2) ==
+    "{run} has ended: the canary's pause is taken off it.": {
+        'en': "{run} has ended: the canary's pause is taken off it.",
+        'de': '{run} ist beendet: die Pause des Canarys ist aufgehoben.'},
+    'Its agent still has the token: it was not started again.': {
+        'en': 'Its agent still has the token: it was not started again.',
+        'de': 'Sein Agent hat das Token noch: er wurde nicht neu gestartet.'},
+    'Not read for {name}: {error}': {
+        'en': 'Not read for {name}: {error}',
+        'de': 'Nicht gelesen für {name}: {error}'},
     "A secret's name becomes an environment variable: letters, digits and _ only, at most 64 characters, not starting with a digit.": {
         'en': "A secret's name becomes an environment variable: letters, digits and _ only, at most 64 characters, not starting with a digit.",
         'de': 'Der Name eines Geheimnisses wird zu einer Umgebungsvariable: nur Buchstaben, Ziffern und _, höchstens 64 Zeichen, nicht mit einer Ziffer am Anfang.'},
@@ -2161,4 +2175,72 @@ TEXTS = {
     '{title} · at its limits: {what}': {
         'en': '{title} · at its limits: {what}',
         'de': '{title} · an seinen Limits: {what}'},
+    'Its next start, restart and resume get these limits too (sandbox-ai limits --keep)': {
+        'en': 'Its next start, restart and resume get these limits too (sandbox-ai limits --keep)',
+        'de': 'Auch sein nächster Start, Neustart und Resume bekommt diese Limits (sandbox-ai limits --keep)'},
+    'It has no kept start to keep them in (a task, or started with --no-keep), or its sandbox-ai is older': {
+        'en': 'It has no kept start to keep them in (a task, or started with --no-keep), or its sandbox-ai is older',
+        'de': 'Es hat keinen behaltenen Start, in dem sie bleiben könnten (eine Aufgabe oder mit --no-keep gestartet), oder sein sandbox-ai ist älter'},
+    'Let {run} use more of its host, also at its later starts: {changes}?': {
+        'en': 'Let {run} use more of its host, also at its later starts: {changes}?',
+        'de': 'Darf {run} mehr von seinem Host nutzen, auch bei seinen späteren Starts: {changes}?'},
+    'Raise {option} of {name} to {value} for the rest of its run and its later starts? It may then use more of that host.': {
+        'en': 'Raise {option} of {name} to {value} for the rest of its run and its later starts? It may then use more of that host.',
+        'de': '{option} von {name} für den Rest des Laufs und seine späteren Starts auf {value} anheben? Er kann dann mehr von diesem Host nutzen.'},
+    # the Sessions page's commands side by side, each row held alone (row_work, 0.2.92)
+    'stopping…': {
+        'en': 'stopping…',
+        'de': 'wird gestoppt…'},
+    'starting…': {
+        'en': 'starting…',
+        'de': 'wird gestartet…'},
+    'restarting…': {
+        'en': 'restarting…',
+        'de': 'wird neu gestartet…'},
+    'pausing…': {
+        'en': 'pausing…',
+        'de': 'wird pausiert…'},
+    'deleting…': {
+        'en': 'deleting…',
+        'de': 'wird gelöscht…'},
+    'stopping and deleting…': {
+        'en': 'stopping and deleting…',
+        'de': 'wird gestoppt und gelöscht…'},
+    'renaming…': {
+        'en': 'renaming…',
+        'de': 'wird umbenannt…'},
+    'restoring its HOME…': {
+        'en': 'restoring its HOME…',
+        'de': 'sein HOME wird wiederhergestellt…'},
+    'unpacking its HOME…': {
+        'en': 'unpacking its HOME…',
+        'de': 'sein HOME wird entpackt…'},
+    'reading…': {
+        'en': 'reading…',
+        'de': 'wird gelesen…'},
+    '{doing} - its buttons work again once that is done.': {
+        'en': '{doing} - its buttons work again once that is done.',
+        'de': '{doing} - seine Schaltflächen gehen wieder, sobald das fertig ist.'},
+    'A start of this host is {doing} Clean up waits until that is done.': {
+        'en': 'A start of this host is {doing} Clean up waits until that is done.',
+        'de': 'Ein Start dieses Hosts: {doing} Aufräumen wartet, bis das fertig ist.'},
+    '{doing} ({state})': {
+        'en': '{doing} ({state})',
+        'de': '{doing} ({state})'},
+    '{error}\n\nInstall that older release on {host} anyway? Only when you know why the newer one is not offered.': {
+        'en': '{error}\n\nInstall that older release on {host} anyway? Only when you know why the newer one is not offered.',
+        'de': '{error}\n\nDieses ältere Release trotzdem auf {host} installieren? Nur, wenn Sie wissen, warum das neuere '
+              'nicht angeboten wird.'},
+    'Install the older release': {
+        'en': 'Install the older release',
+        'de': 'Älteres Release installieren'},
+    'an older release than the installed one': {
+        'en': 'an older release than the installed one',
+        'de': 'ein älteres Release als das installierte'},
+    'These shells in the tab end with it:': {
+        'en': 'These shells in the tab end with it:',
+        'de': 'Diese Shells im Tab enden mit ihm:'},
+    'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.': {
+        'en': 'The release offered to these {count} hosts is older than the one installed there. Install that older release anyway? Only when you know why the newer one is not offered.',
+        'de': 'Das Release, das diesen {count} Hosts angeboten wird, ist älter als das dort installierte. Dieses ältere Release trotzdem installieren? Nur, wenn Sie wissen, warum das neuere nicht angeboten wird.'},
 }

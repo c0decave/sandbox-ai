@@ -84,7 +84,12 @@ _secrets = set()
 _redactor = None
 _last = {"key": None, "repeats": 0}
 _states = {}
-_read = {"path": None, "raw": None, "known": {}}  # launcher.states.json as this process last read or wrote it
+# launcher.states.json as this process last read or wrote it; "stamp": the file's (_stamp) when what was read is still
+# what it holds unless the stamp changed (_known_now), else None
+_read = {"path": None, "raw": None, "known": {}, "stamp": None}
+# A file modified this many nanoseconds or less before it was read may be modified again without a new mtime (a
+# filesystem's timestamps are that coarse: FAT 2 s, HFS+ 1 s, ext4 a few ms): its stamp is not trusted (_known_now).
+STAMP_SLACK = 2_000_000_000
 _to_stderr = {"on": False}
 _local = threading.local()  # .relaying: lines said on another process' behalf (relayed())
 
@@ -106,10 +111,20 @@ def path():
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "launcher.log"
 
 
+_states_path_made = (None, None, None)  # (XDG_STATE_HOME, HOME, the path they gave): a listing asks it per session
+
+
 def states_path():
     """Where changed() keeps the states it logged, for every process: the app's polls are a process each, and a
     state said by one poll is not said again by the next."""
-    return path().with_name("launcher.states.json")
+    global _states_path_made
+    base, home = os.environ.get("XDG_STATE_HOME"), os.environ.get("HOME")
+    made = _states_path_made
+    if made[0] == base and made[1] == home and made[2] is not None:
+        return made[2]
+    found = path().with_name("launcher.states.json")
+    _states_path_made = (base, home, found)
+    return found
 
 
 def debugging():
@@ -399,6 +414,7 @@ def forget_states():
     with _lock:
         _states.clear()
         _last["key"], _last["repeats"] = None, 0
+        _read["stamp"] = None
         with contextlib.suppress(OSError):
             states_path().unlink()
 
@@ -421,8 +437,13 @@ def _states_file():
     lock = os.open(target.with_name(target.name + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        raw, stamp, reading = None, None, time.time_ns()
         try:
-            raw = target.read_bytes()
+            with open(target, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                raw = stream.read()
+            # (the stamp of the file read - never one taken after it: another file may be in its place by then)
+            stamp = _stamp(info) if info.st_mtime_ns < reading - STAMP_SLACK else None
         except OSError:
             raw = None
         # Parsed once for the same bytes (_read: this process' last reading of this file): a listing asks every
@@ -437,6 +458,7 @@ def _states_file():
                 known = {}
             known = known if isinstance(known, dict) else {}
             _read.update(path=str(target), raw=raw, known=dict(known))
+        _read["stamp"] = stamp if raw is not None else None
         before = dict(known)
         yield known
         if known != before:
@@ -456,9 +478,37 @@ def _states_file():
             finally:
                 os.close(fd)
             os.replace(fresh, target)
-            _read.update(path=str(target), raw=written, known=dict(known))
+            _read.update(path=str(target), raw=written, known=dict(known), stamp=None)  # (just written: not trusted)
     finally:
         os.close(lock)
+
+
+def _stamp(info):
+    """What tells one launcher.states.json from another (or from itself rewritten): device, inode, size, the times
+    of its last modification and change."""
+    import stat
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _known_now():
+    """The states of launcher.states.json as this process read them last, without its lock and without reading it,
+    when the file is still the one read (its _stamp the same, and it was older than STAMP_SLACK when read); else
+    None. A listing asks each start's status every few seconds, each a changed() of a state that stays the same:
+    the file was locked, read and compared for each start (100 starts: 100 locked reads per look, a third of it)."""
+    stamp = _read["stamp"]
+    if stamp is None:
+        return None
+    target = states_path()
+    if _read["path"] != str(target):
+        return None
+    try:
+        if _stamp(os.stat(target)) != stamp:
+            return None
+    except OSError:
+        return None
+    return _read["known"]
 
 
 def changed(key, state, area, message, level="INFO"):
@@ -468,6 +518,11 @@ def changed(key, state, area, message, level="INFO"):
     says nothing. MESSAGE None: the state is noted only."""
     name, value = _state_key(key), _state_value(state)
     with _lock:
+        known = _known_now()
+        entry = known.get(name) if known is not None else None
+        if isinstance(entry, dict) and entry.get("v", object()) == value:  # (as said: the file unchanged since)
+            _states[key] = value
+            return False
         try:
             with _states_file() as known:
                 entry = known.get(name)
@@ -487,6 +542,10 @@ def changed(key, state, area, message, level="INFO"):
 def state(key, default=None):
     """The state of KEY changed() noted last, here or in another process (DEFAULT when none was)."""
     with _lock:
+        known = _known_now()
+        if known is not None:  # (the file unchanged since it was read: what it holds, without its lock)
+            entry = known.get(_state_key(key))
+            return entry["v"] if isinstance(entry, dict) and "v" in entry else _states.get(key, default)
         try:
             with _states_file() as known:
                 entry = known.get(_state_key(key))

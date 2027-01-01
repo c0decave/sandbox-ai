@@ -57,7 +57,7 @@ pages - downloaded once from the release of this version, or from the newest pub
 published yet -, the versions of the app, sandbox-ai, PySide6, Qt and Python; this README) - and painted, theme-aware buttons in the header bar: minimize,
 maximize/restore (its icon and tooltip follow the window), full screen, to the tray, quit. Quitting asks the usual
 questions (running sandboxes, terminals, work in progress) and shuts down as closing does. On the Terminals page
-Ctrl+W, Ctrl+Tab, Alt+Left and Alt+Right go to the terminal. Every dialog, message box and extra window (the log
+Ctrl+W, Ctrl+Tab, Alt+Left, Alt+Right and Ctrl+Q go to the terminal (Quit there: Ctrl+Shift+Q; macOS: Cmd+Q). Every dialog, message box and extra window (the log
 window, the browser, the video player) has an [x] at its top right and closes with Esc, asking first about changes
 not saved.
 

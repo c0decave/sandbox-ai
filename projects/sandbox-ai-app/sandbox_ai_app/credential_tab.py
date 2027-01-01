@@ -72,7 +72,12 @@ class MessageArea(QScrollArea):
     def text(self):
         return self.label.text()
 
+    notice_once = False  # (as a NoticeLabel's: a colour set_notice gave goes with its text)
+
     def setText(self, text):  # noqa: N802
+        from .widgets import NOTICE_ROLES
+        if self.notice_once and not getattr(self, "_noticed", False) and self.property("role") in NOTICE_ROLES.values():
+            self.setProperty("role", self.property("plain_role") or None)
         self.label.setText(str(text))
         self.verticalScrollBar().setValue(0)
         self.shown.emit(str(text))

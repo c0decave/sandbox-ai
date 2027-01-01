@@ -121,8 +121,10 @@ def translate(pattern):
                 body = pattern[i + 1:j]
                 negate = body[:1] in ("!", "^")
                 body = body[1:] if negate else body
-                body = body.replace("\\", "\\\\").replace("[", "\\[").replace("&&", "&\\&").replace("~~", "~\\~") \
-                    .replace("||", "|\\|")
+                # (a ] first in the class is one of its characters: escaped - after the [^/ of [!]...] it closed the
+                # class, "[!]]x" matched neither ax nor ]x; review 0.2.92 app2 r2)
+                body = body.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("&&", "&\\&") \
+                    .replace("~~", "~\\~").replace("||", "|\\|")
                 out.append(f"[^/{body}]" if negate else f"[{body}]")
                 i = j
         else:

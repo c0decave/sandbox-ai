@@ -65,6 +65,7 @@ def session(host):
     tmux = state / "tmux"
     for folder in (state / "home", tmux):
         folder.mkdir(parents=True)
+    (state / "home").chmod(0o700)  # (as sessions make it: the launcher refuses a HOME of another mode, launcher r1 F8)
     supervisor = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", "agent_sandbox.py",
                                    "--tmux-socket-dir", str(tmux)])
     (state / "session.json").write_text(json.dumps({

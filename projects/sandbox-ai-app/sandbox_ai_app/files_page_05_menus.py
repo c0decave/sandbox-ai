@@ -1059,9 +1059,8 @@ class FilesPageMenusMixin:
     def deleted(self, result, error):
         removed, problems = result if error is None else (0, [str(error)])
         self.refresh_panes()
-        self.last_report = [tr("{count} file(s) and folder(s) deleted.", count=removed),
-                            *(printable(problem) for problem in problems)]
-        self.message.setText("\n".join(self.last_report))
+        self.say_report([tr("{count} file(s) and folder(s) deleted.", count=removed)],
+                        [printable(problem) for problem in problems])
 
     # -- rename, new folder, permissions --
 
@@ -1240,11 +1239,11 @@ class FilesPageMenusMixin:
         def changed(result, error):
             count, problems = result if error is None else (0, [printable(error)])
             self.refresh_panes()
-            self.last_report = [tr("Permissions of {count} item(s) changed.", count=count)] + problems
+            lines = [tr("Permissions of {count} item(s) changed.", count=count)]
             if mixed and searchable != mode:
-                self.last_report.append(tr("The folders got the execute (search) bit wherever they may be read "
-                                           "({mode}): a mode for files and folders at once.", mode=f"{searchable:o}"))
-            self.message.setText("\n".join(self.last_report))
+                lines.append(tr("The folders got the execute (search) bit wherever they may be read "
+                                "({mode}): a mode for files and folders at once.", mode=f"{searchable:o}"))
+            self.say_report(lines, problems)
             self.fixed(count == len(chosen.items))  # (a fix of a refusal: what was refused runs again)
             return count == len(chosen.items)
         self.fixing(chosen)
@@ -1323,16 +1322,15 @@ class FilesPageMenusMixin:
             if sandbox:
                 lines.append(tr("What a rootless Podman sandbox wrote as another user can be taken back with "
                                 "“Take ownership”."))
-        lines += [printable(problem) for problem in problems]
+        failed = [printable(problem) for problem in problems]
         if error is not None:  # (the command's own refusal: its lines as they are, the ones that fix it offered)
-            lines.append(files.printable_text(str(error)))
+            failed.append(files.printable_text(str(error)))
             problems = [str(error)]
-        self.last_report = lines
         from . import ran
         # (what HOST's sandbox-ai said is that host's: its fix runs there - ran.py)
         with ran.handling([(time.monotonic(), host, ran.lines_of((1, "", str(error))))] if error is not None and host
                           else ran.HANDLED[-1] if ran.HANDLED else []):
-            self.message.setText("\n".join(lines))
+            self.say_report(lines, failed)
         self.fixed(not problems and not skipped and any(r.files for r in done))  # (files_denied: then it again)
 
     def podman_first(self, then):

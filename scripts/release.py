@@ -1271,6 +1271,10 @@ class Driver:
             except ValueError:
                 raise Refused(f"privacy check gave no report (exit {result.rc}): nothing pushed\n" +
                               tail(result.err or result.out))
+            if not isinstance(reports, list) or len(reports) != 1 or not isinstance(reports[0], dict):
+                # (one repository was asked about: [] or {} checked nothing - never "clean"; review 0.2.92 hosts r2)
+                raise Refused(f"privacy check gave no report of the snapshot (exit {result.rc}): nothing pushed\n" +
+                              tail(result.out or result.err))
             refused = [report.get("refused") for report in reports if not report.get("checked")]
             if refused or result.rc == 2:
                 raise Refused(f"privacy check REFUSED ({'; '.join(map(str, refused)) or 'exit 2'}): nothing pushed")

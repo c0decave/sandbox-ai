@@ -146,6 +146,7 @@ def test_the_command_asks_first_and_its_help_says_it(tmp_path):
     host = Host(tmp_path / "h")
     directory = host.home / ".local/state/sandbox-ai/sessions/web"
     (directory / "home").mkdir(parents=True)
+    (directory / "home").chmod(0o700)  # (a session HOME is the agent's alone: launcher-r1 F8)
     (directory / "session.json").write_text(json.dumps({
         "agent": "claude", "options": ["--backend", "podman"], "agent_args": [], "backend": "podman",
         "workspace": str(host.workspace), "cwd": str(host.workspace), "created": "2026-11-29T00:00:00Z",
@@ -170,6 +171,7 @@ def test_e2e_swap_through_sandbox_ai_parks_the_home_and_starts_the_new_agent(tmp
     host.add_image("localhost/codex-sandbox:latest")
     directory = host.home / ".local/state/sandbox-ai/sessions/web"
     (directory / "home" / ".claude").mkdir(parents=True)
+    (directory / "home").chmod(0o700)  # (a session HOME is the agent's alone: launcher-r1 F8)
     (directory / "home" / ".claude" / "conversation.jsonl").write_text("claude's")
     (directory / "session.json").write_text(json.dumps({
         "agent": "claude", "options": ["--backend", "podman", "--no-provider-defaults", "--model", "opus"],

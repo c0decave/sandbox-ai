@@ -21,10 +21,11 @@ import os
 import re
 import socket
 import sys
-from pathlib import Path
 
-# (hashlib, and subprocess with what only kit_hook needs, are imported where they are used: 5 to 10 ms of a start
-# that has to be short, for the hooks that never need them)
+# (sha256, and subprocess with what only kit_hook needs, are imported where they are used: 5 to 10 ms of a start
+# that has to be short, for the hooks that never need them. No pathlib either: its import, urllib.parse and
+# ipaddress with it, was 5 of the ~33 ms of CPU of every hook - the paths here are strings, runtime.py makes them
+# Path objects.)
 
 
 FULL_ARGUMENTS_LIMIT = 64 << 10  # bytes of a tool call's arguments a question shows in full (its details)
@@ -49,8 +50,22 @@ def printable_text(text, limit=4000):
     return "".join(chr(b) if 0x20 <= b < 0x7f and b != 0x25 else f"%{b:02X}" for b in data)
 
 
-HOOK_DIR = Path("/run/sandbox-hooks")
-HOOK_SOCKET = HOOK_DIR / "decide.sock"
+def sha256():
+    """hashlib.sha256 as the interpreter has it built in (_sha256; _sha2 from Python 3.12): the same digest, without
+    hashlib's OpenSSL - loading libcrypto was ~2.5 ms of CPU and ~3 MiB of every PreToolUse hook. hashlib's where an
+    interpreter has no built-in one (a build for FIPS)."""
+    try:
+        from _sha256 import sha256 as found
+    except ImportError:
+        try:
+            from _sha2 import sha256 as found
+        except ImportError:
+            from hashlib import sha256 as found
+    return found
+
+
+HOOK_DIR = "/run/sandbox-hooks"
+HOOK_SOCKET = HOOK_DIR + "/decide.sock"
 HOOK_LIMIT = 4 << 20          # one hook message to the supervisor
 HOOK_VALUE_LIMIT = 256 << 10  # a longer string of a tool's input is unknown to the rules (never matched, never cut)
 HOOK_READ_LIMIT = 64 << 20    # what the client reads of the agent's message
@@ -198,11 +213,10 @@ def hook_client(agent, event, stdin=None, stderr=None, socket_path=None, timeout
                    "tool_use_id": str(message.get("tool_use_id", message.get("callID", message.get(
                        "tool_call_id", extra.get("tool_call_id", "")))))[:100]}
         if pre:
-            import hashlib
             # The call as it will run, for its question (HookServer.decide): its first 64 KiB and more (a value too
             # large for the rules too), the whole size, and a digest of all of it that binds an answer to this call.
             window, size = arguments_window(exact)
-            request.update(input_window=window, input_size=size, input_digest=hashlib.sha256(
+            request.update(input_window=window, input_size=size, input_digest=sha256()(
                 json.dumps(exact, ensure_ascii=True, default=repr).encode()).hexdigest())
         else:
             request["input"] = None  # recorded at PreToolUse already
@@ -340,8 +354,8 @@ def open_request(arguments, socket_path=BROWSER_SOCKET, out=None):
 
 
 PUBLISH_SECONDS = 60  # the text checker's answer, at most (runtime.py: PUBLISH_SECONDS)
-PRECHECK_DIR = Path("/run/sandbox-privacy")
-PRECHECK_SOCKET = PRECHECK_DIR / "check.sock"
+PRECHECK_DIR = "/run/sandbox-privacy"
+PRECHECK_SOCKET = PRECHECK_DIR + "/check.sock"
 PRECHECK_LIMIT = 64 << 10      # bytes of one text
 PRECHECK_UNAVAILABLE = ("sandbox-ai-privacy-check: not available in this sandbox: it runs without the connection "
                         "proxy (--no-proxy) or with the privacy check off (--privacy-check off); the rules stay on "
@@ -397,7 +411,7 @@ def privacy_precheck(arguments, socket_path=PRECHECK_SOCKET, out=None, err=None,
     return 1 if any(f.get("severity") == "block" for f in findings) else 0
 
 
-GIT_TOKENS = Path("/sandbox/session/git-tokens.json")
+GIT_TOKENS = "/sandbox/session/git-tokens.json"
 GIT_CREDENTIAL_LIMIT = 1 << 16
 
 

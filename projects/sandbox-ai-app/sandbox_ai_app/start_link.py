@@ -350,6 +350,14 @@ class StartLink(QObject):
         go on at once - what it needs is checked, made or missing, shown on the Board - is said below the line."""
         self.flush()
         page = self.board_page
+        if self.line_problem:
+            # What the view shows is not the board's start (a command line or the agent's arguments that cannot be
+            # read: a quotation mark not closed): the board's own start would be another one than on screen - the
+            # one before, without those arguments (review 0.2.92 app1 r2, F3). Said; the human mends it.
+            self.show_findings()
+            from .widgets import warn
+            warn(self.expert, tr("Not started"), self.line_problem)
+            return False
         started = page.start(embedded=embedded, session=session)
         self.waiting = ""
         if not started:

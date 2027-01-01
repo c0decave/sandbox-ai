@@ -612,9 +612,11 @@ class BridgesBox(QGroupBox):
     changed = Signal()
 
     HOSTS_EVERY = 30  # seconds between two reads of the hosts' bridges (each host asked over SSH)
+    HOSTS_BACKOFF = 300  # seconds at most before a host whose bridges could not be read is asked again (HOSTS_EVERY,
+    # doubled each time - as the Sessions page's REMOTE_BACKOFF), unless the page read its sandboxes since
 
     def __init__(self, sai, sessions_of, selected_of=None, remote_of=None, hosts_of=None, clock=time.monotonic,
-                 loaded_of=None):
+                 loaded_of=None, seen_of=None):
         super().__init__(tr("Bridges"))
         self.sai, self.sessions_of, self.selected_of = sai, sessions_of, selected_of or (lambda: None)
         # Whether the page has read what runs (its first read came back): before that a click on New bridge… waits
@@ -627,6 +629,11 @@ class BridgesBox(QGroupBox):
         # The bridges of the user's hosts ({host: rows}, bridges.from_host), read in the background every HOSTS_EVERY
         # seconds at most, each host apart: made there, or a half there of one made elsewhere (listed once)
         self.local_rows, self.host_rows, self.host_reading, self.hosts_read, self.clock = [], {}, set(), None, clock
+        # A host that did not answer: {host: (failures, not asked before clock(), time.time() of the failure)};
+        # SEEN_OF(host): when the Sessions page last read that host's sandboxes (time.time(), None: never) - a host
+        # that answers there again is asked for its bridges at the next read, whatever its back-off (perf app-start p2:
+        # a silent host was asked every HOSTS_EVERY, an ssh and a shared connection's start each time)
+        self.host_failed, self.seen_of = {}, seen_of or (lambda host: None)
         layout = QVBoxLayout(self)
         self.empty = plain_label(tr("No bridge between running sessions."), role="secondary")
         self.empty.setToolTip(tr("No bridge between running sessions. New bridge… lets one session reach another "
@@ -688,9 +695,12 @@ class BridgesBox(QGroupBox):
         if self.host_reading or not hosts or not hasattr(self.sai, "host_bridges") or \
                 (not now and self.hosts_read is not None and self.clock() - self.hosts_read < self.HOSTS_EVERY):
             return
-        self.hosts_read = self.clock()
+        self.hosts_read = clock = self.clock()
         self.host_rows = {host: rows for host, rows in self.host_rows.items() if host in hosts}
+        self.host_failed = {host: failed for host, failed in self.host_failed.items() if host in hosts}
         for host in hosts:
+            if not now and self.backing_off(host, clock):
+                continue
             self.host_reading.add(host)
             background(self.sai.host_bridges, host, REMOTE_WAIT, owner=self, timeout=REMOTE_WAIT + 15,
                        done=lambda rows, error, h=host: self.host_read(h, rows, error))
@@ -700,7 +710,24 @@ class BridgesBox(QGroupBox):
         self.host_reading.discard(host)
         if error is None:
             self.host_rows[host] = BR.live(rows)
+            self.host_failed.pop(host, None)
+        else:
+            failures = self.host_failed.get(host, (0, 0, 0))[0] + 1
+            self.host_failed[host] = (failures, self.clock() + min(self.HOSTS_BACKOFF, self.HOSTS_EVERY * 2 ** failures),
+                                      time.time())
         self.update_rows()
+
+    def backing_off(self, host, clock):
+        """True while HOST, whose bridges could not be read, waits for its next read: its back-off has not passed and
+        the Sessions page has not read its sandboxes since it failed."""
+        failed = self.host_failed.get(host)
+        if failed is None or clock >= failed[1]:
+            return False
+        try:
+            seen = self.seen_of(host)
+        except Exception:  # noqa: BLE001 - not known: the back-off alone
+            seen = None
+        return not (isinstance(seen, (int, float)) and seen > failed[2])
 
     def read_done(self, rows, error):
         self.reading = None

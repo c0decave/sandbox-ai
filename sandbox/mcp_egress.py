@@ -836,19 +836,23 @@ def write_refusal(path, record, said=None):
             stream.write(json.dumps(record, sort_keys=True) + "\n")
 
 
-def read_released(path):
+def read_released(path, endpoint=None, host=None):
     """{"allow_tcp", "allow_private", "allow_hosts"} you released for a running server (RELEASED_FILE at PATH, written
-    by `sandbox-ai mcp allow`), each checked; {} when there is none or it is not readable."""
+    by `sandbox-ai mcp allow`), each checked (ENDPOINT, HOST: vpn_runtime's egress_endpoint and egress_host, or the
+    same checks of mcp.py's, which a listing takes without loading vpn_runtime.py); {} when there is none or it is not
+    readable."""
     try:
         document = json.loads(Path(path).read_text())
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(document, dict):
         return {}
-    rt = runtime()
+    if endpoint is None or host is None:
+        rt = runtime()
+        endpoint, host = endpoint or rt.egress_endpoint, host or rt.egress_host
     found = {}
-    for key, check in (("allow_tcp", rt.egress_endpoint), ("allow_private", lambda v: ipaddress.ip_network(v, strict=False)),
-                       ("allow_hosts", rt.egress_host)):
+    for key, check in (("allow_tcp", endpoint), ("allow_private", lambda v: ipaddress.ip_network(v, strict=False)),
+                       ("allow_hosts", host)):
         kept = []
         for value in document.get(key) or [] if isinstance(document.get(key), list) else []:
             with contextlib.suppress(ValueError, TypeError):

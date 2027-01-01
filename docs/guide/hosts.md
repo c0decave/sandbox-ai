@@ -450,7 +450,8 @@ system 0.1.234`, and a terminal that runs another one is said.
 `sandbox-ai update`: install.sh's update, checked against the release keys
 of the installation there, as the same kind of installation. It prints the
 old and the new version per host, what went wrong, and a summary;
-`--version X.Y.Z` picks a release, `--jobs N` updates N hosts at a time,
+`--version X.Y.Z` picks a release (an older one than the installed: with
+`--allow-downgrade`, asked once on a terminal), `--jobs N` updates N hosts at a time,
 `--json` is for programs. `hosts list` shows each host's version and whether
 a newer release is there (the host's own `update --check`, kept for 10
 minutes; `--refresh` asks now, `--cached` asks no host). After an update the

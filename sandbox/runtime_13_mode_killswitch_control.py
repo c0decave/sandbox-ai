@@ -721,10 +721,13 @@ class RuntimeNetwork:
         with self.lock:
             before = self.state
             state = runtime_change(self.state, request)
-            tls_before, self.tls = self.tls, self.tls_changed(request)
-            previous = dict(self.relays)
+            tls_before, tls = self.tls, self.tls_changed(request)
+            previous, no_ssh = dict(self.relays), set(self.no_ssh)
             if ports:
+                # (before the TLS settings change: a host port refused - forwarded since the start, past
+                # RELAY_PORTS - refuses the whole request, and its --no-inspect never holds later: review r2 F1)
                 self.relay(request.get("op"), ports)
+            self.tls = tls
             if request.get("op") == "allow":
                 requested = runtime_change({"nets": set(), "https": set(), "tcp": set()}, request)["tcp"]
                 if ssh:
@@ -738,7 +741,7 @@ class RuntimeNetwork:
             try:
                 self._commit(state, set(self.once))
             except BaseException:
-                self.tls = tls_before
+                self.tls, self.no_ssh = tls_before, no_ssh
                 self.revoke_serial = serial
                 if ports and request.get("op") == "allow":
                     for port in set(self.relays) - set(previous):
@@ -2042,7 +2045,6 @@ class RunRules:
 
 MCP_OPS = ("mcp-open", "mcp-close", "mcp-list", "mcp-switch")
 CONTROL_FDS = 4  # descriptors a request may carry (SCM_RIGHTS): mcp-open hands over one
-CONTROL_LIMIT = 4 << 20  # bytes of one request (rules reload sends the human's rulesets; up to 1 MiB each file)
 
 
 def pentest_targets(tcp=(), nets=(), domains=(), protected=()):
@@ -2378,38 +2380,7 @@ def exec_token(path):
     return token if re.fullmatch(r"[0-9a-f]{32,128}", token) else None
 
 
-def control_client(source=None, out=None, paths=None, timeout=60):
-    """--internal-control-client (macOS: `podman exec` runs it in the container for `sandbox-ai net`, `workspace`
-    and `mcp`): one request line from SOURCE (stdin) to the supervisor's control socket, its answer to OUT (stdout).
-    Only bytes are passed on; the supervisor checks the request's token (control_server)."""
-    source = source or sys.stdin.buffer
-    out = out or sys.stdout.buffer
-    paths = paths or (VM_CONTROL_DIR / "control.sock", CONTROL_DIR / "control.sock")
-    # As much as the control server takes (CONTROL_LIMIT: a rules reload sends the human's rulesets).
-    line = source.readline(CONTROL_LIMIT + 1)
-    if not line.endswith(b"\n") or len(line) > CONTROL_LIMIT:
-        print(f"agent-sandbox: one request line of at most {CONTROL_LIMIT >> 20} MiB is expected", file=sys.stderr)
-        return 2
-    path = next((p for p in paths if Path(p).exists()), None)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(timeout)
-        try:
-            if path is None:
-                raise FileNotFoundError
-            client.connect(str(path))
-        except FileNotFoundError:  # (its supervisor not listening yet - a start still coming up - or gone since)
-            print("agent-sandbox: the sandbox does not answer yet: its control socket is not there", file=sys.stderr)
-            return CONTROL_NOT_UP
-        client.sendall(line)
-        answer = b""
-        while not answer.endswith(b"\n") and len(answer) <= CONTROL_REQUEST_LIMIT * 64:
-            chunk = client.recv(65536)
-            if not chunk:
-                break
-            answer += chunk
-    out.write(answer)
-    out.flush()
-    return 0
+# (control_client, the client of macOS's `podman exec` for the host's commands, is in part 0: it runs from it alone.)
 
 
 # --- one OAuth login callback, relayed from the human's browser (sandbox-ai's oauth_relay.py) ----------------------

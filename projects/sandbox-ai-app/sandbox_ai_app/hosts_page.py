@@ -185,6 +185,18 @@ def update_text(name, result):
                       *("  " + note for note in result.get("notes") or [])])
 
 
+# What hosts update adds to the refusal of an older release (hosts.update: "fix": "downgrade"): the option that
+# installs it anyway - a line to copy; the page asks instead (updated).
+DOWNGRADE_HINT = re.compile(r";? *sandbox-ai hosts update \S+(?: --version \S+)? --allow-downgrade installs it anyway\.?$")
+
+
+def downgrade_words(name, error):
+    """ERROR of host NAME's update that refused an older release, without its host's name in front and the line to
+    copy at its end."""
+    text = printable_text(str(error or "")).strip().removeprefix(f"{name}: ")
+    return DOWNGRADE_HINT.sub("", text).rstrip(" ;.") or tr("an older release than the installed one")
+
+
 def storage_cell(found, on=True):
     """A host's Storage cell: what its last storage check found to free, "no answer", "off", or "" (not yet)."""
     if not on:
@@ -1826,6 +1838,7 @@ class HostsPage(QWidget):
         self.updates.clear()
         self.tabs.setCurrentWidget(self.updates)
         self.queue_sudo, self.queue_from_here = self.update_sudo.currentData(), False
+        self.queue_downgrade = False
         self.next_update()
 
     def version_details(self):
@@ -1937,6 +1950,7 @@ class HostsPage(QWidget):
         self.updates.clear()
         self.tabs.setCurrentWidget(self.updates)
         self.queue_sudo, self.queue_from_here = self.update_sudo.currentData(), False
+        self.queue_downgrade = False
         self.next_update()
 
     def ask_from_here(self, name, why=""):
@@ -1962,6 +1976,7 @@ class HostsPage(QWidget):
         self.updates.clear()
         self.tabs.setCurrentWidget(self.updates)
         self.queue_sudo, self.queue_from_here = self.update_sudo.currentData(), True
+        self.queue_downgrade = False
         self.next_update()
 
     def next_update(self, sudo=None):
@@ -1976,6 +1991,8 @@ class HostsPage(QWidget):
         chosen = getattr(self, "queue_installations", None) or []
         which = chosen[len(self.results)] if len(self.results) < len(chosen) else None
         extra = {"installation": which} if which else {}
+        if getattr(self, "queue_downgrade", False) and not from_here:  # (chosen after the host refused it: updated())
+            extra["allow_downgrade"] = True
         self.task.call_watched(self.sai, lambda: self.sai.host_update(name, sudo, *([True] if from_here else []),
                                                                       **extra),
                                lambda result, error: self.updated(name, result, error),
@@ -1998,6 +2015,24 @@ class HostsPage(QWidget):
                 tr("Update with sudo")):
             return self.next_update(sudo=True)
         from_here, shown = getattr(self, "queue_from_here", False), False
+        if result.get("fix") == "downgrade" and not result.get("after") and not from_here and \
+                not getattr(self, "queue_downgrade", False):
+            # Its own update refused a release older than the one installed (a release taken back, an old one served
+            # again): asked here (several hosts: once at the end, offer_collected), Cancel the default, then done
+            # with --allow-downgrade - never the line to copy that hosts update says (review 0.2.92 app1 r2, F1).
+            said = downgrade_words(name, result.get("error"))
+            result = {**result, "error": said}
+            if len(self.results) + len(self.queue) == 1:
+                if ask_first(self, "host-downgrade", tr("Update"), tr(
+                        "{error}\n\nInstall that older release on {host} anyway? Only when you know why the newer one "
+                        "is not offered.", error=said, host=self.label(name)), tr("Install the older release")):
+                    self.updates.appendPlainText(printable(update_text(name, result)))
+                    self.queue_downgrade = True
+                    return self.next_update()
+            else:
+                chosen = getattr(self, "queue_installations", None) or []
+                self.downgrade_wanted = [*getattr(self, "downgrade_wanted", []), (
+                    name, chosen[len(self.results)] if len(self.results) < len(chosen) else None)]
         unpublished = "no published release" in str(result.get("error") or "")
         if not from_here and (unpublished or result.get("fix") == "from-here") and \
                 len(self.results) + len(self.queue) == 1 and self.sai.host_update_from_here_supported():
@@ -2054,7 +2089,8 @@ class HostsPage(QWidget):
                 chosen = getattr(self, "queue_installations", None) or []
                 which = chosen[len(self.results) - 1] if len(self.results) - 1 < len(chosen) else None
                 argv = self.sai.host_install_terminal(name, mode, prefix, True, "here") if from_here else \
-                    self.sai.host_update_terminal(name, *([which] if which else []))
+                    self.sai.host_update_terminal(name, *([which] if which else []), **(
+                        {"allow_downgrade": True} if getattr(self, "queue_downgrade", False) else {}))
                 self.in_terminal(argv, tr("{host}: update", host=name))
                 self.updates.appendPlainText(printable(tr("  {host}: the update runs in a terminal tab, where sudo "
                                                           "asks for the password", host=name)))
@@ -2098,7 +2134,19 @@ class HostsPage(QWidget):
                 hosts=", ".join(self.label(name) for name in wanted)), tr("Update from here")):
             self.follow_ups = follow_ups  # (asked after this queue)
             self.results, self.queue, self.queue_installations = [], wanted, []
-            self.queue_from_here = True
+            self.queue_from_here, self.queue_downgrade = True, False
+            return self.next_update()
+        # The hosts whose own update refused an older release (updated): asked once, then their queue with
+        # --allow-downgrade (review 0.2.92 app1 r2, F1).
+        older, self.downgrade_wanted = list(getattr(self, "downgrade_wanted", [])), []
+        if older and ask_first(self, "host-downgrade", tr("Update"), several(tr(
+                "The release offered to these {count} hosts is older than the one installed there. Install that older "
+                "release anyway? Only when you know why the newer one is not offered.", count=len(older)),
+                [self.label(name) for name, _which in older]), tr("Install the older release")):
+            self.follow_ups = follow_ups  # (asked after this queue)
+            self.results, self.queue = [], [name for name, _which in older]
+            self.queue_installations = [which for _name, which in older]
+            self.queue_from_here, self.queue_downgrade = False, True
             return self.next_update()
         for follow in follow_ups:
             follow()

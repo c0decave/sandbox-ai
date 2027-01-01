@@ -336,13 +336,15 @@ def test_limits_show_on_the_command_line(world, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(d, "current_limits", lambda r: real(r, finder, root))
     changed = []
     monkeypatch.setattr(d, "set_limits", lambda *a, **kw: changed.append(a))
+    monkeypatch.setattr(d, "limits_start", lambda r: (None, "no kept start", None))  # (its kept start: 0.2.92)
     before = {path: path.read_text() for path in root.rglob("*") if path.is_file()}
     lines = []
     assert d.main(["mine", "--show", "--json"], out=lines.append, prog="limits") == 0
     data = json.loads(lines[0])
-    assert list(data) == ["memory", "memory_high", "cpus", "pids", "swap", "swap_used"]  # (swap: 0.2.90)
+    # (swap: 0.2.90; keep - it has a kept start, --keep can keep its limits - and kept: its saved ones, 0.2.92)
+    assert list(data) == ["memory", "memory_high", "cpus", "pids", "swap", "swap_used", "keep", "kept"]
     assert data == {"memory": 8589934592, "memory_high": 7902739251, "cpus": 4.0, "pids": 4096, "swap": None,
-                    "swap_used": None}
+                    "swap_used": None, "keep": False, "kept": {}}
     assert d.main(["mine", "--show"], out=lines.append, prog="limits") == 0
     # (one field a line, the keys aligned: cli-tables review 2026-12-30)
     assert [line.split()[-1] for line in lines[-5:]] == ["8g", "none", "7.4g", "4", "4096"]

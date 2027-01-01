@@ -29,14 +29,11 @@ Standard library only.
 """
 import base64
 import contextlib
-import hashlib
-import http.server
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
-import secrets
 import socket
 import sys
 import threading
@@ -65,6 +62,7 @@ CLIENT_DOCUMENT = {
 }
 LOGIN_WAIT = 600  # seconds the catcher waits for the browser
 REFRESH_EARLY = 120  # a token is refreshed this many seconds before it expires
+LIFETIME_LIMIT = 100 * 365 * 86400  # an "expires_in" beyond this is no end said (Infinity, 1e20: no date holds it)
 JSON_LIMIT = 1 << 20
 RECORD_LIMIT = 8192  # what one secret holds (secret_store.LIMIT)
 TIMEOUT = 30
@@ -216,7 +214,11 @@ def discover(url, fetch=None):
         raise error
     resource = metadata.get("resource") or resource_of(url)
     https_url(resource, "resource")
-    if origin(resource).lower() != origin(url).lower() or not resource_of(url).startswith(resource_of(resource)):
+    # (the resource is the server's URL or a path above it - /v1 for /v1/mcp, never /v1 for /v1mcp: review 0.2.92
+    # mcp r1)
+    above = resource_of(resource).rstrip("/")
+    if origin(resource).lower() != origin(url).lower() or not (
+            resource_of(url).rstrip("/") == above or resource_of(url).startswith(above + "/")):
         raise ValueError(f"the resource metadata at {where} is for {resource}, not for {url}: refused")
     servers = metadata.get("authorization_servers")
     if not isinstance(servers, list) or not servers:
@@ -331,6 +333,8 @@ def error_text(body):
 
 def pkce():
     """(verifier, S256 challenge)."""
+    import hashlib
+    import secrets
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode("ascii")
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
     return verifier, challenge
@@ -364,6 +368,7 @@ class Catcher:
         self.done = threading.Event()
         self.state = None
         owner = self
+        import http.server  # (here: a definition's check loads this module, never a login - performance 0.2.92 p2)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -490,7 +495,7 @@ def with_tokens(record, tokens, now=None):
     updated = {**record, "access_token": tokens["access_token"],
                "refresh_token": tokens.get("refresh_token") or record.get("refresh_token"),
                "expires_at": int(now + int(expires)) if isinstance(expires, (int, float)) and not
-               isinstance(expires, bool) and expires > 0 else None}
+               isinstance(expires, bool) and 0 < expires <= LIFETIME_LIMIT else None}
     if isinstance(tokens.get("scope"), str):
         updated["scope"] = tokens["scope"][:2000]
     return updated
@@ -717,6 +722,7 @@ def login(server, url, options=None, out=print, opener=open_browser, paste=False
                 raise
             raise client_needed(exc.why, found, server) from None
         verifier, challenge = pkce()
+        import secrets
         state = secrets.token_urlsafe(24)
         address = authorization_url(found, client, redirect, challenge, state, scope)
         out(f"sandbox-ai mcp: log in to {server} at {urlsplit(found['authorization_endpoint']).hostname} "
@@ -818,7 +824,10 @@ def status_text(info):
     if not info.get("logged_in"):
         return "login: none (sandbox-ai mcp login NAME)"
     expires = info.get("expires_at")
-    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(expires)) if isinstance(expires, int) else "no end said"
+    try:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(expires)) if isinstance(expires, int) else "no end said"
+    except (OverflowError, OSError, ValueError):  # (a kept end past any date: review 0.2.92 mcp r3)
+        when = "no end said"
     return (f"login: at {info.get('issuer')}, access token " + ("expired" if info.get("expired") else f"until {when}")
             + (", renewed by itself" if info.get("refresh") else ", no refresh token: log in again when it ends"))
 

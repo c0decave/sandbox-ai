@@ -661,7 +661,9 @@ def inner_bootstrap():
         if isinstance(isolation.get("disk"), dict) and SANDBOX_PROCESS:
             threading.Thread(target=watch_disk, args=(isolation["disk"], child, guard), name="disk-watch",
                              daemon=True).start()
-        return wait_child(child)
+        status = wait_child(child)
+        record_oom_kills()  # (the launcher outside may not see this cgroup: macOS, --podman-url)
+        return status
     finally:
         guard.set()
         if nested:  # the agent and its containers have ended with Firejail's PID namespace
@@ -1981,24 +1983,22 @@ def dns_query_fault(query):
 
 
 def dns_query_names(query, limit=16):
-    """The names of every question of QUERY that reads as plain labels (at most LIMIT): those of a refused query,
-    each looked at for a canary token."""
+    """The names of every question of QUERY (at most LIMIT), each as a nameserver reads it - compression pointers
+    followed (dns_wire_name: a name behind one was not looked at before, review 0.2.92 network r1): those of a refused
+    query, and of one the mode open forwards as it came, each looked at for a canary token and on the DNS blocklists.
+    Reading stops at the first question that cannot be read whole (its labels so far are its name)."""
     names, pos = [], 12
     try:
         count = struct.unpack("!H", query[4:6])[0]
     except struct.error:
         return names
     for _ in range(min(count, limit)):
-        found = []
-        while pos < len(query) and query[pos] and query[pos] <= 63:
-            found.append(query[pos + 1:pos + 1 + query[pos]].decode("ascii", "replace"))
-            pos += 1 + query[pos]
-        if pos >= len(query) or query[pos]:
-            if found:
-                names.append(".".join(found).lower())
+        labels, pos, whole = dns_wire_name(query, pos)
+        if labels or whole:
+            names.append(".".join(labels).lower())
+        if not whole:
             break
-        names.append(".".join(found).lower())
-        pos += 5
+        pos += 4
     return names
 
 
@@ -2515,20 +2515,22 @@ class HostsPins:
     (`sandbox-ai net allow --allow-host`, an answered lookup) -, read again when it was written anew."""
 
     def __init__(self, path=Path("/etc/hosts")):
-        self.path, self.stamp, self.names = Path(path), None, {}
+        self.path, self.stamp, self.names, self.digest = Path(path), None, {}, None
 
     def __call__(self):
         try:
             stamp = written_anew(self.path, self.stamp)
             if stamp is not None:
-                names = {}
-                for line in self.path.read_text()[:1 << 22].splitlines():
+                text = self.path.read_text()[:1 << 22]
+                digest = hashlib.blake2b(text.encode("utf-8", "surrogateescape"), digest_size=16).digest()
+                names = {} if digest != self.digest else self.names  # (as it was: not parsed again, perf 092 p2)
+                for line in text.splitlines() if names is not self.names else ():
                     fields = line.split("#", 1)[0].split()
                     for name in fields[1:]:
                         with contextlib.suppress(ValueError):
                             names.setdefault(name.lower().rstrip("."), []).append(
                                 str(ipaddress.ip_address(fields[0])))
-                self.names, self.stamp = names, stamp
+                self.names, self.stamp, self.digest = names, stamp, digest
         except OSError:
             pass
         return self.names
@@ -2558,6 +2560,8 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
     # as getaddrinfo does), never forwarded, never logged as refused and never asked about.
     # PENDING (() -> names): names released at the start that did not resolve then (config.json "pending_hosts"):
     # a lookup of one is held as one below a wildcard is - the launcher looks it up on the host and pins it.
+    # (a query the TCP front relays is its TCP client's: DnsRelayedWho names that process, not the supervisor's socket)
+    who = DnsRelayedWho(who) if who is not None else None
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", port))
     if stop is not None:
@@ -2638,11 +2642,12 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             fault = dns_query_fault(query)
             if fault:  # never forwarded, never asked about: refused at once, every name it holds looked at
                 found = who.lookup("udp", peer[0], peer[1]) if who is not None else {}
-                names = dns_query_names(query)
+                servers = forward() if forward is not None and opened is not None and opened() else []
+                # (forwarded as it came: every question is looked at, not the first 16 alone - DNS_QUESTIONS_READ)
+                names = dns_query_names(query, limit=DNS_QUESTIONS_READ if servers else 16)
                 held_back = [hit for hit in (canaries.lookup(each, found) for each in names) if hit] \
                     if canaries is not None else []
                 listed = [each for each in names if blocklists.find(each)] if blocklists else []
-                servers = forward() if forward is not None and opened is not None and opened() else []
                 if servers and not held_back and not listed:
                     # (the mode open: forwarded as it came, the fault in the log; no address of it is followed)
                     if workers.acquire(blocking=False):

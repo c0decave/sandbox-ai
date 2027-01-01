@@ -503,12 +503,13 @@ class ApiChanges:
 
     def limits(self, params, body):
         """sandbox-ai limits NAME --show --json: {"memory": bytes, "memory_high": bytes, "cpus": N, "pids": N, "swap":
-        bytes, "swap_used": bytes}, each null without a limit (swap 0: none allowed; swap and swap_used: 0.2.91)."""
+        bytes, "swap_used": bytes, "keep": bool, "kept": {...}}, each null without a limit (swap 0: none allowed; swap
+        and swap_used: 0.2.91; keep - a kept start - and kept, its saved limits: 0.2.92)."""
         return self.json_of(params["host"], ["limits", start_name(params["name"]), "--show", "--json"], 30)
 
     def set_limits(self, params, body):
-        """sandbox-ai limits NAME --memory=SIZE --swap=SIZE --cpus=N --pids=N (each one given or not; swap 0: no
-        swap). A limit above the current one (limits --show, read first unless the request is confirmed) or none (no
+        """sandbox-ai limits NAME --memory=SIZE --swap=SIZE --cpus=N --pids=N [--keep] (each one given or not; swap 0:
+        no swap; {"keep": true}: for its later starts too). A limit above the current one (limits --show, read first unless the request is confirmed) or none (no
         limit) needs {"confirm": true}: a huge value is no limit either. The security mode's cap is kept by the
         command; a host before 0.2.91 has no --swap (NEWER: its update offered)."""
         name = start_name(params["name"])
@@ -523,6 +524,11 @@ class ApiChanges:
             values[key] = value
         if not values:
             raise Refused(400, "nothing to change: give memory, swap, cpus or pids")
+        keep = body.get("keep", False)  # (its later starts too: limits --keep, 0.2.92)
+        if not isinstance(keep, bool):
+            raise Refused(400, "keep is true or false")
+        if keep:
+            args.append("--keep")
         if body.get("confirm") is not True:
             removed = [key for key, value in values.items() if value == "none"]
             if removed:

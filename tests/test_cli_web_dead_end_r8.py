@@ -134,6 +134,9 @@ def test_hosts_run_of_a_command_the_host_does_not_know_offers_its_update_and_run
         returncode=0 if state["new"] else 2, stdout="", stderr=""))
     monkeypatch.setattr(h, "run", lambda name, args, **k: (0, "usage: ... --json ...", "") if state["new"] else
                         (2, "", USAGE))
+    # (a --json command's output is passed on through this process: the same stand-in - review 0.2.92 hosts r3)
+    monkeypatch.setattr(h, "passed_on", lambda command, stdin=None: h.subprocess.run(command).returncode)
+    h.passed_on.answered = h.passed_on.said = True
 
     def update_offered(name, message, fix=None, **k):
         offered.append((name, message, fix))

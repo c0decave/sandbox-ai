@@ -88,9 +88,12 @@ WHY = (
     (".gitlab-ci.yml", "GitLab CI runs it after a push"),
 )
 _lint = []
+_lint_source = None  # the function that gives lint.py where the launcher loaded this module for its run
 
 
 def lint():
+    if not _lint and _lint_source is not None:
+        _lint.append(_lint_source())
     if not _lint:
         spec = importlib.util.spec_from_file_location("sandbox_ai_lint_for_review", HERE / "lint.py")
         loaded = importlib.util.module_from_spec(spec)
@@ -230,12 +233,14 @@ def diff(before, after, relative):
     return lines
 
 
-def compare(manifest, mapping=None):
+def compare(manifest, mapping=None, now=None):
     """After the run: [{"workspace", "sandbox", "path", "change": added|changed|removed, "why", "diff": [lines],
-    "findings": [lines]}] of the watched files that changed since record(). MAPPING: {host path: sandbox path}."""
+    "findings": [lines]}] of the watched files that changed since record(). MAPPING: {host path: sandbox path}. NOW:
+    record()'s of the workspaces as they are (default: taken here)."""
     changes = []
     for workspace, before in manifest.items():
-        after = record([workspace])[workspace]
+        after = (now or {}).get(workspace)
+        after = record([workspace])[workspace] if after is None else after
         for relative in sorted(set(before) | set(after)):
             old, new = before.get(relative), after.get(relative)
             if old == new or (old and new and {k: v for k, v in old.items() if k != "text"} ==
@@ -458,6 +463,30 @@ def drop_start(run):
 def agent_start_changes(run):
     """[change] (compare()) of the files an agent loads at its start (AGENT_START) since the start RUN was recorded;
     None without a record of it (a start of an older sandbox-ai, an ended run)."""
+    manifest = start_record(run)
+    return None if manifest is None else start_changes(manifest)
+
+
+def start_changes(manifest, now=None):
+    """The changes of compare(MANIFEST, now=NOW) in the files an agent loads at its start (AGENT_START, its
+    instructions)."""
+    watched = AGENT_START + tuple(lint().INSTRUCTION_FILES)
+    return [change for change in compare(manifest, now=now) if any(
+        change["path"] == prefix.rstrip("/") or change["path"].startswith(prefix) for prefix in watched)]
+
+
+def changes_digest(changes):
+    """The SHA-256 of CHANGES (start_changes') as the human is shown them: each file's workspace, path, change and the
+    state it has now (its content's digest, its link's target) - what an accept names (accept_start's ACCEPTED), so that
+    a file added or written again after the list was shown is never accepted with it (security review 092 r3, T1)."""
+    rows = sorted([str(change.get("workspace")), str(change.get("path")), str(change.get("change")),
+                   json.dumps(change.get("after"), sort_keys=True)] for change in changes or [])
+    return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
+
+
+def start_record(run):
+    """The record of the start RUN (save_start's: {workspace: {relative: entry}}), never through a link; None without
+    one."""
     try:
         fd = os.open(start_path(run), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except (OSError, ValueError):
@@ -475,32 +504,25 @@ def agent_start_changes(run):
             os.close(fd)
     if not isinstance(manifest, dict) or not all(isinstance(files, dict) for files in manifest.values()):
         return None
-    watched = AGENT_START + tuple(lint().INSTRUCTION_FILES)
-    return [change for change in compare(manifest) if any(
-        change["path"] == prefix.rstrip("/") or change["path"].startswith(prefix) for prefix in watched)]
+    return manifest
 
 
-def accept_start(run):
+def accept_start(run, accepted=None):
     """The human accepted the changes agent_start_changes named (restart-agent --accept-workspace-changes): the start
     RUN's record is the workspaces as they are now, so the next restart asks only about what changes after. The run's
     own review at its end still compares with what the start recorded (the launcher keeps that). Nothing without a
-    record."""
-    try:
-        fd = os.open(start_path(run), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except (OSError, ValueError):
+    record. ACCEPTED: the changes_digest of the list the human was shown - when the workspaces' changes are other ones
+    now (a hook planted, a file written again while the list was read), nothing is kept and they are returned (a list)
+    for the human to look at; else the record's path."""
+    manifest = start_record(run)
+    if manifest is None:
         return None
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            fd = None
-            manifest = json.loads(stream.read(START_LIMIT + 1))
-    except (OSError, ValueError, RecursionError):
-        return None
-    finally:
-        if fd is not None:
-            os.close(fd)
-    if not isinstance(manifest, dict):
-        return None
-    return save_start(run, record([Path(workspace) for workspace in manifest]))
+    now = record([Path(workspace) for workspace in manifest])
+    if accepted is not None:
+        changes = start_changes(manifest, now=now)  # (the same look the record is made of: nothing changes between)
+        if changes_digest(changes) != accepted:
+            return changes
+    return save_start(run, now)
 
 
 def keep_before(log_dir, run, changes):
@@ -791,6 +813,48 @@ def confirm(paths, out):
         return False
 
 
+def runs_named(name):
+    """The run ids NAME stands for when it is a start's name or id (sandbox-ai list; renamed: its name now): the runs
+    its history names (each resume is a run of its own) and its run now, oldest first; else None (a run id, or
+    nothing is named so)."""
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_starts_for_workspace_review", HERE / "starts.py")
+        starts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(starts)
+        entry = starts.find(name)
+        if name not in (entry.get("name"), entry.get("id")):
+            return None  # (its run's id: that run only)
+        events = starts.history(entry["name"]) if entry.get("name") else []
+    except Exception:  # noqa: BLE001 - no start of that name (or no registry here): RUN is a run's id
+        return None
+    runs = [event.get("run") for event in events if isinstance(event, dict) and event.get("id") == entry.get("id")]
+    return [run for run in dict.fromkeys([*runs, entry.get("run")]) if isinstance(run, str) and RUN_ID.fullmatch(run)]
+
+
+def located(run, log_dir, anywhere):
+    """The reviews of RUN (a run's id, or a start's name: its runs - runs_named) in LOG_DIR; none there and ANYWHERE
+    (no --log-dir or --project given): those of every project's log folder, each with its "log_dir". (A start's
+    name found no run, and a run of another project than the folder it was asked in said "No run ... changed a
+    file the host runs or trusts" - review 092 sessions r3.)"""
+    here = reviews(log_dir)
+    found = [item for item in here if item.get("run") == run]
+    runs = [run] if found else runs_named(run) or [run]
+    found = found or [item for item in here if item.get("run") in runs]
+    if found or not anywhere:
+        return [{**item, "log_dir": str(Path(log_dir).resolve())} for item in found]
+    return [item for item in all_reviews() if item.get("run") in runs]
+
+
+def where_decided(found, wanted, run, log_dir):
+    """(log folder, run) whose newest review of FOUND (located) names WANTED, else (LOG_DIR, RUN): decide's own
+    refusal says then that no run changed it."""
+    for item in reversed(found):
+        with contextlib.suppress(ValueError):
+            if find_change([item], wanted)[1] is not None:
+                return item["log_dir"], item["run"]
+    return log_dir, run
+
+
 def main(argv, out=print):
     a = parser().parse_args(argv)
     if a.run_id and a.run and a.run_id != a.run:
@@ -798,6 +862,7 @@ def main(argv, out=print):
         return 2
     run = a.run_id or a.run
     log_dir = Path(a.log_dir).expanduser() if a.log_dir else default_log_dir(Path(a.project).expanduser().resolve())
+    anywhere = not a.log_dir and a.project == "."
     try:
         if a.keep or a.restore:
             if not run:
@@ -805,10 +870,12 @@ def main(argv, out=print):
             if a.restore and not a.yes and not confirm(a.restore, out):
                 raise ValueError("nothing restored: confirm on a terminal, or give --yes")
             done, failed = [], []
+            found = located(check_run(run), log_dir, anywhere)
             for decision, values in (("kept", a.keep), ("restored", a.restore)):
                 for value in values:
                     try:
-                        done.append({"path": decide(log_dir, run, value, decision,
+                        there, its_run = where_decided(found, value, run, log_dir)
+                        done.append({"path": decide(there, its_run, value, decision,
                                                     say=(lambda _line: None) if a.json else out),
                                      "decision": decision})
                     except ValueError as exc:
@@ -818,7 +885,11 @@ def main(argv, out=print):
                 out(json.dumps({"done": done, "failed": failed}, ensure_ascii=False))
             return 1 if failed else 0
         if a.all:
-            found = [item for item in all_reviews() if run is None or item.get("run") == run]
+            runs = (runs_named(run) or [run]) if run is not None else None
+            found = [item for item in all_reviews() if runs is None or item.get("run") in runs]
+        elif run is not None:
+            found = located(check_run(run), log_dir, anywhere)
+            a.all = bool(found) and anywhere and found[0]["log_dir"] != str(Path(log_dir).resolve())
         else:
             found = [{**item, "log_dir": str(Path(log_dir).resolve())} for item in reviews(log_dir, run)]
     except (OSError, ValueError) as exc:

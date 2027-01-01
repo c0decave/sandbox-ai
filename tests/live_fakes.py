@@ -15,6 +15,7 @@
           FAKE_PODMAN_LOOKUP_FAIL=STATUS:MESSAGE: `pod create` or the host lookup says MESSAGE and fails with STATUS.
           FAKE_PODMAN_DNS={NAME: [ADDRESSES] | "AGAIN" | "NONAME"}: the host lookup runs the launcher's real script
           (name_lookup.py) with that resolver (every other name: the entry "*", else 192.0.2.1).
+          FAKE_PODMAN_LOOKUP_HOLD=SECONDS: the host lookup takes that long first.
           FAKE_PODMAN_KEEP=DIR (with FAKE_PODMAN_RUN): the sandbox's session directory is copied to DIR/session (the
           proxy's private directory, /sandbox/proxy, to DIR/proxy; the run's folder, /sandbox/control, to DIR/control).
           Every folder mounted read-only below /root (the kits' skills ...) is copied to DIR/home/PATH.
@@ -44,7 +45,8 @@
           tunnel and its MCP servers' borrowing VPN containers meet through a real Unix socket.
           FAKE_PODMAN_STATS=FILE: `podman stats` prints a row for each pod made (its POD-agent container) from
           FILE's JSON object, its counters grown by their value per second (CPUNano, NetInput, NetOutput, BlockInput,
-          BlockOutput).
+          BlockOutput, and Podman 5's "Network": {IFACE: {"RxBytes", "TxBytes"}}). FAKE_PODMAN_STATS_MEMBERS=a,b: a
+          row for each of POD-a, POD-b instead (an agent and its services: one network namespace, the same bytes).
           `pull REF` adds REF when it is in the JSON list FAKE_PODMAN_REGISTRY (else it fails; its `image inspect`
           then names a digest, as Podman does for a pulled image); `save REF` writes a
           small archive of it, `load` takes one in (FAKE_PODMAN_LOAD_DIGEST=lost: under another name, as Podman loses
@@ -527,6 +529,8 @@ if args[:1] == ["run"] and any(a.startswith("--name=sandbox-ai-package-index-") 
     sys.exit(0)
 if args[:1] == ["run"] and "--pod" not in args and "-c" in args:
     failing("FAKE_PODMAN_LOOKUP_FAIL")
+    if os.environ.get("FAKE_PODMAN_LOOKUP_HOLD"):  # (a slow lookup: a Ctrl+C reaches the start in the middle of it)
+        time.sleep(float(os.environ["FAKE_PODMAN_LOOKUP_HOLD"]))
     names = json.loads(args[args.index("-c") + 2])  # the launcher's host lookup in the image
     if os.environ.get("FAKE_PODMAN_DNS"):
         # The DNS of Podman's network (FAKE_PODMAN_DNS={name: [addresses] | "AGAIN" | "NONAME"}, every other name
@@ -628,8 +632,13 @@ if args[:1] == ["stats"] and os.environ.get("FAKE_PODMAN_STATS"):
     row = json.loads(given.read_text())
     grown = {key: int(value * seconds) if key in ("CPUNano", "NetInput", "NetOutput", "BlockInput", "BlockOutput")
              else value for key, value in row.items()}
+    if isinstance(row.get("Network"), dict):  # Podman 5 and later: per interface
+        grown["Network"] = {name: {key: int(value * seconds) if key in ("RxBytes", "TxBytes") else value
+                                   for key, value in values.items()} for name, values in row["Network"].items()}
+    members = [part for part in os.environ.get("FAKE_PODMAN_STATS_MEMBERS", "agent").split(",") if part]
     for name in pods():
-        print(json.dumps({**grown, "Name": f"{name}-agent"}))
+        for member in members:
+            print(json.dumps({**grown, "Name": f"{name}-{member}"}))
     sys.exit(0)
 if args[:2] in (["pod", "exists"], ["pod", "inspect"]):
     if args[-1] not in pods():

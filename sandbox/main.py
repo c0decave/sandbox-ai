@@ -171,7 +171,11 @@ SESSION_HOST_RUN = ("attach", "pause", "resume", "stop", "delete", "status", "op
 HOST_RUN_PLACES = {"net": ("show", "untaint", "resume-writes", "peek", "cut", "stop", "allow", "revoke"),
                    "secrets": ("give", "revoke", "list"), "git-logins": ("give", "revoke", "list"),
                    "approvals": ("blocked", "decided", "kinds", "profile", "all", "allow", "deny", "list", "history"),
-                   "mode": None}
+                   "mode": None,
+                   # (the kits and plugins given to a running start - review 0.2.92 mcp r2: "nothing named nas:web")
+                   "kits": ("attach", "detach", "restart-agent"), "plugins": ("attach", "detach")}
+# The `mcp` subcommands that name a start (NAME START, --for START, exchange START): HOST:START runs there (mcp_on_host).
+MCP_HOST_RUN = {"attach": "start", "detach": "start", "change": "start", "exchange": "start", "start": "for_start"}
 # Commands for sandbox-ai's own use, not shown: the bridge's stub in a sandbox, the shell completion's questions.
 HIDDEN = {"bridge-stub", "__complete"}
 
@@ -260,10 +264,14 @@ def textout():
     return loaded
 
 
+SAID = [None]  # (what say() said last: the error of a --json command refused before it ran - refused())
+
+
 def say(text):
     """One of sandbox-ai's own messages on standard error (an error red, a warning yellow on a terminal), folded at a
     terminal's width (textout.fitted - the dispatcher's own, said before a command runs: build's note ran past 80
     columns; cli review R5)."""
+    SAID[0] = text
     shown = textout().message(text, stream=sys.stderr)
     if not isinstance(sys.stderr, LastLines):  # (a command's standard error folds its messages itself)
         room = terminal_columns(sys.stderr)
@@ -536,6 +544,13 @@ class LastLines:
         self.stream.write(shown)
         return len(text) if isinstance(text, str) else None
 
+    def line_ended(self):
+        """A question's line (written without its end) ended by the answer typed on the terminal: kept as a line."""
+        if self._pending:
+            pending, self._pending = self._pending, ""
+            if pending.strip():
+                self.lines = [*self.lines, pending][-self.keep:]
+
     def _say(self, line):
         if self._label is None:
             import re
@@ -635,6 +650,72 @@ def fitted_stdout(command, rest):
     return FittedOut(sys.stdout, room) if room and room >= 40 else None
 
 
+def json_wanted(command, rest):
+    """Whether COMMAND REST was given --json (-j, --json=...) among its own words - not an agent's after a "--"; for
+    `hosts run NAME -- WORDS`, among the WORDS run there (what never reached that host is said here)."""
+    words = rest
+    if command == "hosts" and rest[:1] == ["run"] and "--" in rest:
+        words = rest[rest.index("--") + 1:]
+    words = words[:words.index("--")] if "--" in words else words
+    return any(word in ("--json", "-j") or word.startswith("--json=") for word in words)
+
+
+# The label a message of sandbox-ai's begins with ("sandbox-ai checkpoint list: ", "sandbox-ai stop: error: "):
+# a --json answer's error leaves it out, as the commands' own answers do (vpn, usage, service).
+JSON_ERROR_LABEL = r"(?:sandbox-ai|agent-sandbox)(?: [A-Za-z0-9_.@/-]+){0,4}?: (?:error: )?"
+
+
+def json_error(command, lines):
+    """The error a failing --json command COMMAND said in LINES (what it wrote to standard error last): from its last
+    line that is one of sandbox-ai's messages on (argparse's usage before it left out), without its label."""
+    import re
+    lines = [line.rstrip() for line in lines if line.strip()]
+    label = re.compile(JSON_ERROR_LABEL)
+    found = [index for index, line in enumerate(lines) if label.match(line)]
+    lines = lines[found[-1]:] if found else lines[-3:]
+    if lines:
+        lines[0] = label.sub("", lines[0], count=1) if found else lines[0]
+    return "\n".join(lines)
+
+
+class Written:
+    """Standard output that notes whether anything was written to it (a --json command's own answer)."""
+
+    def __init__(self, stream):
+        self._stream, self.written = stream, False
+
+    def write(self, text):
+        if text:
+            self.written = True
+        return self._stream.write(text)
+
+    def __getattr__(self, name):
+        if name == "buffer":
+            self.written = True  # (bytes written past this wrapper: taken as an answer of the command's own)
+        return getattr(self._stream, name)
+
+
+def json_failure(command, status, said, out):
+    """A failing --json command's answer on standard output OUT when it printed none of its own: {"ok": false,
+    "error": ..., "status": N} - one shared answer for every command (cli review 0.2.92 r1, F1: mcp, net, llm, logs,
+    why ... said their errors on standard error only). Standard error says it as before. Never an error itself."""
+    import json
+    try:
+        out.write(json.dumps({"ok": False, "error": said, "status": status}) + "\n")
+        out.flush()
+    except (OSError, ValueError, AttributeError):  # (a reader gone, no standard output: nothing more to say)
+        pass
+
+
+def refused(command, rest, status):
+    """STATUS of COMMAND REST that the dispatcher refused before it ran, having said why (say): with --json also the
+    shared answer on standard output (json_failure) - another user's start of a user not there, a host tool it needs
+    missing, the shell's folder gone (review 0.2.92 cli r2: said on standard error only)."""
+    if status and json_wanted(command, rest):
+        json_failure(command, status, json_error(command, (SAID[0] or "").splitlines()), sys.stdout)
+    return status
+
+
 def logged_command(command, rest, call):
     """CALL() - the command COMMAND REST of sandbox-ai - with what was asked and how it ended in launcher.log: its
     command line (secret values taken out), its exit status, time and, when it failed, what it said last; a command
@@ -654,6 +735,9 @@ def logged_command(command, rest, call):
     fitted = fitted_stdout(command, rest)
     if fitted is not None:
         sys.stdout = fitted
+    watched = Written(sys.stdout) if json_wanted(command, rest) else None
+    if watched is not None:
+        sys.stdout = watched
     try:
         status = call()
         return status
@@ -669,6 +753,8 @@ def logged_command(command, rest, call):
     finally:
         if sys.stderr is tee:
             sys.stderr = saved
+        if watched is not None and sys.stdout is watched:
+            sys.stdout = printed
         if fitted is not None and sys.stdout is fitted:
             sys.stdout = printed
             with __import__("contextlib").suppress(OSError, ValueError):
@@ -678,6 +764,10 @@ def logged_command(command, rest, call):
             status, said = 1, status
         status = 0 if status is None else status
         failed = status != 0
+        if watched is not None and failed and status != "interrupted" and not watched.written:
+            json_failure(command, int(status) if isinstance(status, int) else 1,
+                         json_error(command, said.splitlines() if said else
+                                    [*tee.lines, *([tee._pending] if tee._pending.strip() else [])]), printed)
         said = said or tee.last(SAID_LINES if failed else 1, own=not failed)
         tee.flush_said(said or "")
         text = (f"sandbox-ai {shown}: " + (f"interrupted after {seconds:.1f} s" if status == "interrupted" else
@@ -1182,6 +1272,8 @@ def on_host(command, rest, load=None):
     if command == "session" and rest[:1] and rest[0] in SESSION_HOST_RUN:
         found = on_host("session-" + rest[0], rest[1:], load)  # (its subcommand first, as that host takes it)
         return None if found is None else (found[0], [rest[0], *found[1]])
+    if command == "mcp":
+        return mcp_on_host(rest, load)
     if command not in HOST_RUN_PLACES and command.removeprefix("session-") not in (
             SESSION_HOST_RUN if command.startswith("session-") else HOST_RUN_COMMANDS) \
             or not any(":" in word for word in rest):
@@ -1193,13 +1285,15 @@ def on_host(command, rest, load=None):
     named = r"[a-z0-9][a-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
     if command in HOST_RUN_PLACES:
         found = placed_start(HOST_RUN_PLACES[command], words, named)
+        try:
+            hosts = (load or module("hosts").load)() if found is not None or command == "net" else {}
+        except (OSError, ValueError):
+            return None
+        if found is None and command == "net":
+            found = net_placed_start(words, named, hosts)
         if found is None:
             return None
         index, word, before = found
-        try:
-            hosts = (load or module("hosts").load)()
-        except (OSError, ValueError):
-            return None
         host, name = word.split(":", 1)
         if host not in hosts:
             return None
@@ -1218,6 +1312,53 @@ def on_host(command, rest, load=None):
     if command in START_NAMED and not start_named(command, rest, index):
         return None  # (a value of an option - --allow-host nas:8443 - is never the start's host)
     return host, [*rest[:index], name, *rest[index + 1:]]
+
+
+def host_run_here(command, rest, remote, load=None):
+    """What of COMMAND REST for a start of a host (REMOTE: on_host's (HOST, REST there)) is done here rather than run
+    there whole, its exit status - `service get HOST:START FILE`: the file fetched from there and written here
+    (service_live.get_on_host; before, it was written on that host and "-> PATH" named that host's path - review 0.2.92
+    mcp r2); --json stays the host's own answer (the app fetches so). None: it runs there."""
+    if command == "service" and remote[1][:1] == ["get"] and not json_wanted(command, rest):
+        return (load or module)("service_live").get_on_host(remote[0], remote[1])
+    return None
+
+
+def mcp_on_host(rest, load=None):
+    """on_host of `sandbox-ai mcp REST`: (HOST, REST with START in place of HOST:START) when its MCP_HOST_RUN
+    subcommand names a start of a host (mcp attach NAME HOST:START, start NAME --for HOST:START, exchange HOST:START
+    ...) - the start as mcp's own parser reads REST, never a server's name or a target (--allow-host nas:443); else None.
+    Before, "nothing named nas:web runs or is kept" (review 0.2.92 mcp r2); the app and the web page run them there."""
+    import contextlib
+    import io
+    import re
+    words = rest[:rest.index("--")] if "--" in rest else rest
+    if not words or words[0] not in MCP_HOST_RUN or any(word in ("-h", "--help") for word in words):
+        return None
+    named = r"[a-z0-9][a-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+    if not any(re.fullmatch(named, word.partition("=")[2] if word.startswith("--for=") else word) for word in words):
+        return None
+    try:
+        hosts = (load or module("hosts").load)()
+    except (OSError, ValueError):
+        return None
+    if not any(word.removeprefix("--for=").split(":", 1)[0] in hosts for word in words):
+        return None  # (no host of yours named: mcp's parser is never loaded for it)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parsed, _ = module("mcp").parser().parse_known_args(words)
+    except (SystemExit, Exception):  # noqa: BLE001 - not read: the command says what is wrong, here
+        return None
+    start = getattr(parsed, MCP_HOST_RUN[words[0]], None)
+    if getattr(parsed, "helper", None) and start is None:
+        start = getattr(parsed, "name", None)  # (attach|detach --helper AGENT START: its one word is the start)
+    if not isinstance(start, str) or not re.fullmatch(named, start) or start.split(":", 1)[0] not in hosts:
+        return None
+    host, name = start.split(":", 1)
+    for index, word in enumerate(rest):
+        if word == start or word == f"--for={start}":
+            return host, [*rest[:index], word[:len(word) - len(start)] + name, *rest[index + 1:]]
+    return None
 
 
 # The commands of a start whose HOST:NAME is taken only where it stands as the start's own name (on_host): starts.py's
@@ -1272,6 +1413,42 @@ def placed_start(subcommands, words, named):
     return None
 
 
+def net_placed_start(words, named, hosts, net=None):
+    """(index, HOST:NAME, "") of the start of a `net` subcommand WORDS that stands after its options (net allow
+    --allow-host example.org nas:web, net cut --only nas:web all), HOST one of HOSTS: the word net's own parser reads as
+    its RUN - never an option's value (--allow-tcp nas:22). None otherwise. Before, such a start ran here: "no start
+    named nas:web" (review 0.2.92 network r2). NET: net.py (loaded only when a word may be one)."""
+    import re
+    candidates = [index for index, word in enumerate(words) if index > 1 and re.fullmatch(named, word)
+                  and word.split(":", 1)[0] in hosts]
+    if not words or words[0] not in HOST_RUN_PLACES["net"] or not candidates:
+        return None
+    net = net or module("net")
+    probe = "sandbox-ai-start-probe"
+    for index in candidates:
+        argv = [*words[:index], probe, *words[index + 1:]]
+        if argv[0] == "peek":  # (as net.main reads it: the words first, then --part PART)
+            rest, kept, options = iter(argv[1:]), [], []
+            for word in rest:
+                options += [word, next(rest, "")] if word == "--part" else [word] if word.startswith("-") else []
+                kept += [] if word.startswith("-") else [word]
+            argv = ["peek", *kept, *options]
+        try:
+            with open(os.devnull, "w") as quiet:
+                import contextlib
+                with contextlib.redirect_stderr(quiet):
+                    parsed = net.parser(lean=argv[0] not in ("allow", "revoke")).parse_args(argv)
+        except (SystemExit, Exception):  # noqa: BLE001 - not net's words: left as they are
+            continue
+        given = getattr(parsed, "run", None)
+        positional = [w for w in getattr(parsed, "words", None) or [] if w not in ("on", "off")] \
+            if argv[0] in ("cut", "peek") else []
+        if given == probe or argv[0] == "cut" and len(parsed.words) == 2 and parsed.words[0] == probe or \
+                argv[0] == "peek" and positional == [probe]:
+            return index, words[index], ""
+    return None
+
+
 def fix_answer(command, rest, environ=None):
     """REST without `--fix` (before a "--") for a command of FIX_ANSWERS, the answer kept for the command
     (fixes.FIX_ENV); any other command's words as they are."""
@@ -1280,6 +1457,16 @@ def fix_answer(command, rest, environ=None):
         return rest
     (os.environ if environ is None else environ)["SANDBOX_AI_FIX"] = "1"
     return [word for word in head if word != "--fix"] + rest[len(head):]
+
+
+def fix_for_host(words, given):
+    """WORDS of a command run on a host (on_host's) with the `--fix` that fix_answer took here put back (GIVEN) before
+    a "--": there it is the answer given ahead too - ssh carries no SANDBOX_AI_FIX (before, `resume nas:web --fix` ran
+    there without it and refused; review 0.2.92 hosts r2)."""
+    if not given:
+        return list(words)
+    head = words.index("--") if "--" in words else len(words)
+    return [*words[:head], "--fix", *words[head:]]
 
 
 def main(argv):
@@ -1297,11 +1484,17 @@ def main(argv):
     if debug:  # (for this process and every program it starts: the launcher, a command run on its behalf)
         os.environ["SANDBOX_AI_DEBUG"] = "1"
     if argv[:1] == ["help"] and argv[1:2] and argv[1] != "help":
-        return main([*argv[1:2], "--help"])  # sandbox-ai help net: the help of that command
+        # sandbox-ai help net: the help of that command; help mcp add: of its subcommand (before, mcp's own page)
+        return main([*[word for word in argv[1:] if not word.startswith("-")], "--help"])
     if not argv or argv[0] in ("-h", "--help", "help"):
         show_help(help_text())
         return 0 if argv else 2
     command, rest = argv[0], argv[1:]
+    if command.startswith(("--color", "--colour")) and command.split("=", 1)[0] in ("--color", "--colour"):
+        # (one colour_options did not take: a value it does not know - never "unknown command '--color=bogus'")
+        say("sandbox-ai: --color takes auto, always or never (--color WHEN, --color=WHEN, --no-color), before or "
+            "after the command")
+        return 2
     if command in REMOVED:
         say(f"sandbox-ai: {command} was removed in 0.1.92; use {REMOVED[command]}")
         return 2
@@ -1313,15 +1506,16 @@ def main(argv):
             return verbose_version()
         if rest:
             say(f"sandbox-ai version: unknown argument {rest[0]!r}; usage: sandbox-ai version [--verbose]")
-            return 2
+            return refused(command, rest, 2)  # (version --json: the shared answer too - review 0.2.92 cli r3)
         print(f"sandbox-ai {version()}")
         return 0
-    rest = fix_answer(command, rest)
+    given, rest = rest, fix_answer(command, rest)
+    fix_given = rest is not given  # (--fix taken: a command for a host's start gets it back - fix_for_host)
     if cwd_gone():
         if needs_folder(command, rest):
             say("sandbox-ai: the current folder of your shell is gone (deleted or moved since you went there): cd to "
                 "a folder that exists (cd ~), then run the command again")
-            return 2
+            return refused(command, rest, 2)
         # A command that reads no folder goes on from HOME: what it runs (podman, a module's own path checks) would
         # otherwise end in "[Errno 2] No such file or directory" (user report 2026-12-03, service add).
         try:
@@ -1330,16 +1524,24 @@ def main(argv):
             pass
     if command in LISTED_ALONE and not rest:
         rest = ["list"]  # (alone it lists, as images, kits, plugins and defaults alone do)
+    elif rest and all(word in ("--json", "-j") for word in rest) and (command in LISTED_ALONE or
+                                                                     command in SHOWN_ALONE):
+        # (mcp --json: what it does alone, as JSON - before, "the following arguments are required: command";
+        #  review 0.2.92 cli r2)
+        rest = [*(["list"] if command in LISTED_ALONE else SHOWN_ALONE[command]), *rest]
     elif not rest and (command in SHOWN_ALONE or command in HELP_ALONE):
         rest = list(SHOWN_ALONE.get(command, ["--help"]))
     if command in NEEDS_TOOLS:
         lacking = tools_first(command, rest)
         if lacking is not None:
-            return lacking
+            return refused(command, rest, lacking)
     update_hint(command, rest)
     remote = on_host(command, rest) if not os.environ.get("SANDBOX_AI_VIA_HOST") else None
     if remote is not None:
-        return main(["hosts", "run", remote[0], "--", command, *remote[1]])
+        done_here = host_run_here(command, rest, remote)  # (never `here`: main's own here() - review 0.2.92 cli r2)
+        if done_here is not None:
+            return done_here
+        return main(["hosts", "run", remote[0], "--", command, *fix_for_host(remote[1], fix_given)])
     if command in OTHER_USER_COMMANDS and any(word == "--user" or word.startswith("--user=") or ":" in word
                                               for word in rest):
         # Another user's start (USER:NAME, --user USER): root runs the command as that user, with root's own copy
@@ -1348,7 +1550,7 @@ def main(argv):
             redirected = module("allusers").redirect(command, rest)
         except ValueError as exc:
             say(f"sandbox-ai {command}: {exc}")
-            return 1
+            return refused(command, rest, 1)
         if isinstance(redirected, tuple):
             rest = redirected[1]
         elif redirected is not None:
@@ -1362,7 +1564,7 @@ def main(argv):
             done = module("allusers").for_sudo_user(command, rest, say)
         except ValueError as exc:
             say(f"sandbox-ai {command}: error: {exc}")
-            return 1
+            return refused(command, rest, 1)
         if done is not None:
             return done
     if command in PYTHON_COMMANDS:
@@ -1579,7 +1781,72 @@ def pipe_guarded():
         pass
 
 
+def standard_streams():
+    """Standard input, output and error that were closed when this process began (`sandbox-ai why x >&-`, a service
+    started without them) pointed at /dev/null: Python leaves sys.stdout None then - a traceback at the first print or
+    the flush at the end (review 0.2.92 cli r2) - and a file opened later would take the number of one (what a program
+    started writes to it would land in that file)."""
+    for number, name, mode in ((0, "stdin", "r"), (1, "stdout", "w"), (2, "stderr", "w")):
+        if getattr(sys, name) is not None:
+            continue
+        try:
+            os.fstat(number)
+        except OSError:
+            try:
+                null = os.open(os.devnull, os.O_RDWR)
+                if null != number:
+                    os.dup2(null, number)
+                    os.close(null)
+            except OSError:
+                continue
+        try:
+            setattr(sys, name, open(number, mode, closefd=False))
+        except (OSError, ValueError):
+            pass
+
+
+def interrupted():
+    """Ctrl-C that no command took (list --watch, a slow pull ...): no KeyboardInterrupt traceback (review 0.2.92 cli
+    r2) - what is buffered written, then the process ends by SIGINT, as Python's own end of one does (a shell's loop
+    that runs it stops too); 130 where that cannot be."""
+    import contextlib
+    import signal
+    with contextlib.suppress(Exception):  # (a closed or broken standard output: the end by SIGINT still comes)
+        sys.stdout.flush()
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
+    return 130
+
+
+def prompts_where_seen():
+    """input(PROMPT) of every command of this process says PROMPT on standard error when that is a terminal (else on
+    standard output when that is one, else on standard error): Python's own writes it to standard output, so a question
+    of a --json command on a terminal (`checkpoint restore NAME --json | jq`) went into its answer, unseen by the human
+    who was to answer it (review 0.2.92 cli r3) - as fixes.answer asks. Standard output stays the command's answer."""
+    import builtins
+    asked = builtins.input
+    if getattr(asked, "where_seen", False):
+        return
+
+    def where_seen(prompt=""):
+        if prompt:
+            stream = sys.stderr
+            with __import__("contextlib").suppress(AttributeError, ValueError, OSError):
+                if not sys.stderr.isatty() and sys.stdout.isatty():
+                    stream = sys.stdout
+            print(prompt, end="", file=stream, flush=True)
+        try:
+            return asked()
+        finally:  # (the answer's line end is the terminal's echo: what is said next starts a line of its own)
+            getattr(sys.stderr, "line_ended", lambda: None)()
+    where_seen.where_seen = True
+    builtins.input = where_seen
+
+
 if __name__ == "__main__":
+    standard_streams()
+    prompts_where_seen()
     try:
         try:
             code = main(sys.argv[1:])
@@ -1590,4 +1857,6 @@ if __name__ == "__main__":
         sys.stdout.flush()
     except BrokenPipeError:
         code = pipe_gone()
+    except KeyboardInterrupt:
+        code = interrupted()
     sys.exit(code)

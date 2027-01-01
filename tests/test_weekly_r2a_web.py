@@ -242,7 +242,6 @@ HELD = {
     "state.themes = {}": "the page's own default theme (a static file of this service)",
     'api("GET", "/api/me"); } catch (e) { state.me = null; }': "no login read: the login page is shown",
     "state.policy = null": "no policy read: every question is asked (fails safe)",
-    'api("POST", "/api/logout")': "the session is gone either way",
     "function dropUpload(id)": "a clean-up: the service drops an upload kept too long by itself",
     "} catch (e) { return true; }": "restartTakes: not known which answers a host takes - they are asked (fails safe)",
     ".catch(() => {}),": "preset categories: an older or unread host's are the page's own list (only a grouping)",

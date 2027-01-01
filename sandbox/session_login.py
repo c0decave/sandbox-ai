@@ -1001,8 +1001,14 @@ SHADOW_LINE = re.compile(r"^[ \t]*(?:export[ \t]+|declare[ \t]+-x[ \t]+)?(?P<nam
                          + "|".join(name for name in SHADOW_VARIABLES if name != HELPER) + ")=", re.M)
 # The value of a shell assignment as the shell reads it: quoted parts (a "..." one may span lines), $(...), ${...},
 # `...`, escaped characters and plain ones up to a blank or an operator (auth review R4: \S* took `"a` of X="a b").
-SHELL_VALUE = re.compile(r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\$\([^()]*\)|\$\{[^}]*\}|`[^`]*`|\\.|[^\s;&|<>()'"`\\])*""",
-                         re.S)
+# (Inside "...": a $(...) or `...` is read whole, quotes in it included - review 0.2.92 security r1, S2: "$(pass show
+# "a b")" was read up to its inner quote and --unshadow left a broken line. The alternatives never overlap: linear.)
+SHELL_VALUE = re.compile(r"""(?:'[^']*'|"(?:[^"\\$`]|\\.|\$\([^()]*\)|\$(?!\()|`[^`]*`)*"|\$\([^()]*\)|\$\{[^}]*\}|`[^`]*`|\\."""
+                         r"""|[^\s;&|<>()'"`\\])*""", re.S)
+# An export of several variables (export PATH=... ANTHROPIC_API_KEY=...): its words after the first (S1).
+EXPORT_HEAD = re.compile(r"^[ \t]*(?:export|declare[ \t]+-x)[ \t]+", re.M)
+EXPORT_WORD = re.compile(r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<eq>=?)")
+LINE_HEAD = re.compile(r"[ \t]*(?:(?:export|declare[ \t]+-x)[ \t]+)?")
 RC_ENDS = ("", " ", "\t", "\n", "\r", ";", "&", "|", "#")   # what may follow a value that closed
 TRUTHY = ("1", "true", "yes", "on")   # (a cloud provider's switch, any case: "0", "false", "2" are off - on the wire)
 RC_LIMIT = 1 << 20
@@ -1010,19 +1016,45 @@ RC_LIMIT = 1 << 20
 
 def rc_assignments(text):
     """[(name, value, start, end, line)] of SHADOW_VARIABLES assigned at a line's start of the rc file TEXT (an export
-    or a plain assignment): the value as written (SHELL_VALUE), START..END its place in TEXT, LINE its line's number.
-    A value that does not close as read (a nested $(...), an open quote): the rest of its line, END None."""
-    found = []
-    for match in SHADOW_LINE.finditer(text):
-        value = SHELL_VALUE.match(text, match.end())
+    or a plain assignment) or by a later word of an export (export A=1 ANTHROPIC_API_KEY=...: S1): the value as written
+    (SHELL_VALUE), START..END its place in TEXT, LINE its line's number. A value that does not close as read (a nested
+    $(...), an open quote): the rest of its line, END None."""
+    names = {name for name in SHADOW_VARIABLES if name != HELPER}
+    found, seen = [], {}   # (seen: a value's place -> its end, None where it did not close)
+
+    def add(name, at, line_start):
+        if at in seen:
+            return seen[at]
+        value = SHELL_VALUE.match(text, at)
+        number = text.count("\n", 0, line_start) + 1
         if text[value.end():value.end() + 1] in RC_ENDS:
-            found.append((match["name"], value.group(), value.start(), value.end(),
-                          text.count("\n", 0, match.start()) + 1))
+            found.append((name, value.group(), value.start(), value.end(), number))
+            seen[at] = value.end()
         else:
-            tail = text.find("\n", match.end())
-            found.append((match["name"], text[match.end():len(text) if tail < 0 else tail], match.end(), None,
-                          text.count("\n", 0, match.start()) + 1))
-    return found
+            tail = text.find("\n", at)
+            found.append((name, text[at:len(text) if tail < 0 else tail], at, None, number))
+            seen[at] = None
+        return seen[at]
+
+    for match in SHADOW_LINE.finditer(text):
+        add(match["name"], match.end(), match.start())
+    for head in EXPORT_HEAD.finditer(text):
+        at = head.end()
+        while True:
+            word = EXPORT_WORD.match(text, at)
+            if word is None:
+                break
+            end = word.end()
+            if word["eq"]:
+                end = add(word["name"], end, head.start()) if word["name"] in names else \
+                    SHELL_VALUE.match(text, end).end()
+                if end is None:
+                    break
+            blanks = re.match(r"[ \t]+", text[end:end + 256])
+            if blanks is None:
+                break
+            at = end + blanks.end()
+    return sorted(found, key=lambda entry: entry[2])
 
 
 def rc_without(text, names, lines=None):
@@ -1037,13 +1069,15 @@ def rc_without(text, names, lines=None):
         head = text.rfind("\n", 0, start) + 1
         tail = text.find("\n", end if end is not None else start)
         tail = len(text) if tail < 0 else tail
+        # (the line goes only when it assigns nothing before NAME: export PATH=... ANTHROPIC_API_KEY=... keeps PATH - S1)
+        alone = LINE_HEAD.fullmatch(text, head, start - len(name) - 1) is not None
         if end is None:
             line = text[head:tail]
-            if line.count('"') % 2 == 0 and line.count("'") % 2 == 0 and line.count("`") % 2 == 0:
+            if alone and line.count('"') % 2 == 0 and line.count("'") % 2 == 0 and line.count("`") % 2 == 0:
                 text = text[:head] + text[tail + 1:]
             continue
         rest = text[end:tail].strip()
-        if not rest or rest.startswith("#"):
+        if alone and (not rest or rest.startswith("#")):
             text = text[:head] + text[tail + 1:]
         else:
             text = text[:start] + text[end:]

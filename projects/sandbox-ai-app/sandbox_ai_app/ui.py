@@ -140,5 +140,5 @@ from .ui_system import (  # noqa: F401
 from .ui_window_notices import WindowNoticesMixin  # noqa: F401
 from .ui_window_life import WindowLifeMixin  # noqa: F401
 from .ui_window_projects import OPERATOR_START_SECONDS, WindowProjectsMixin  # noqa: F401
-from .ui_window_chrome import README_URL, WindowChromeMixin  # noqa: F401
+from .ui_window_chrome import QUIT_KEYS, QUIT_KEYS_TERMINALS, README_URL, WindowChromeMixin  # noqa: F401
 from .ui_window import MainWindow  # noqa: F401

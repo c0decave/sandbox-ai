@@ -276,12 +276,18 @@ def new_key(name):
 
 
 _artex_keys = None  # (when, keys): asked once for the few new_key calls of one start
+_ARTEX_KEYS_ASKING = threading.Lock()  # (a start asks ahead, launcher prefetch_new_key: new_key waits for that answer)
 
 
 def artex_volume_keys():
     """The keys that name a volume of ARTEX's data on this machine (services.artex_volume_names: any label, any
     state); empty without Podman, or when it does not answer (a start then checks the volume's labels: never
-    another session's)."""
+    another session's). A call while another asks waits for its answer."""
+    with _ARTEX_KEYS_ASKING:
+        return asked_artex_volume_keys()
+
+
+def asked_artex_volume_keys():
     global _artex_keys
     if _artex_keys is not None and time.monotonic() - _artex_keys[0] < 10:
         return _artex_keys[1]
@@ -518,7 +524,7 @@ def launcher_lines(pid, most=4, since=None):
     for log in (path.with_name(path.name + ".1"), path):
         for at, own, level, text in launcher_log_lines(log):
             if own == pid and (not isinstance(since, (int, float)) or at is None or at >= int(since) - 1):
-                found.append(launcher().printable(f"{level} {text}")[:300])
+                found.append(printable(f"{level} {text}")[:300])
     return found[-most:]
 
 
@@ -546,7 +552,7 @@ def run_log_tail(directory, data, lines=12, limit=2000):
             text = log.read().decode(errors="replace")
     except OSError:
         return ""
-    kept = [launcher().printable(line.rstrip()) for line in text.splitlines() if line.strip()][-lines:]
+    kept = [printable(line.rstrip()) for line in text.splitlines() if line.strip()][-lines:]
     return "\n".join(kept)[-limit:]
 
 
@@ -1017,11 +1023,12 @@ def exit_status(name, data):
     return status if isinstance(status, int) and not isinstance(status, bool) else None
 
 
-def prune(name, locked=False):
+def prune(name, locked=False, data=None):
     """Remove the session NAME if it has ended and does not keep its HOME (its history stays); True if
     removed. Under the session's lock (LOCKED: the caller holds it): a session being started (saved, no
     supervisor yet) holds it and looks stopped, so it is left alone, never removed under its starting
-    supervisor."""
+    supervisor. DATA: its session.json as the caller just read it (a listing: read once per look, not twice), for the
+    first look without the lock; what is removed is read again under it."""
     def remove():
         data = load(name)
         if keeps_home(data) or status(name, data) != "stopped":
@@ -1036,7 +1043,12 @@ def prune(name, locked=False):
             return remove()
         # A first look without the lock: what keeps its HOME or runs is not locked at all (sandbox-ai list and the
         # app look at every session often; a start, stop or pause of one at that moment would be refused as busy).
-        data = load(name)
+        if data is None:
+            data = load(name)
+        else:  # (as load() takes it: a session's id, a record of its shape)
+            session_dir(name)
+            if not isinstance(data, dict) or shape_problem(data):
+                return False
         if keeps_home(data) or status(name, data) != "stopped":
             return False
         with session_lock(name):
@@ -1460,7 +1472,7 @@ def failure_warnings(lines):
     at most; the notes and listings of the start (NOT_THE_FAILURE) are none."""
     found = []
     for line in lines:
-        text = launcher().printable(failure_text(line))  # (it may quote anyone's name: no escape reaches a terminal)
+        text = printable(failure_text(line))  # (it may quote anyone's name: no escape reaches a terminal)
         if text.startswith("warning:") and not text.startswith(NOT_THE_FAILURE):
             text = "warning: " + text[len("warning:"):].strip()[:200]
             if text not in found:

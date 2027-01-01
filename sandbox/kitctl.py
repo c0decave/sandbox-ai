@@ -2540,6 +2540,9 @@ def parser():
     restart.add_argument("--accept-workspace-changes", action="store_true",
                          help="start it again although hooks, MCP servers or agent settings in the workspace changed "
                               "since the start (looked at: sandbox-ai workspace review)")
+    restart.add_argument("--accepted-changes", metavar="DIGEST", type=changes_digest,
+                         help="start it again only with the changed files its refusal named (its JSON's digest): one "
+                              "added or written again since is named instead (the app's and the web page's Accept)")
     restart.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     connectors = commands.add_parser("connectors", help="Claude Code's claude.ai connectors on or off while it runs",
                                         description="Claude Code's claude.ai connectors (Gmail, Drive, Calendar, "
@@ -2582,10 +2585,18 @@ def cmd_detach(a, out):
                                                      whole_kit=a.whole_kit), a.json)
 
 
+def changes_digest(value):
+    """--accepted-changes DIGEST: the SHA-256 (64 hex digits) restart-agent's refusal named."""
+    if not re.fullmatch(r"[0-9a-f]{64}", value or ""):
+        raise argparse.ArgumentTypeError("the digest of the refusal's changes (64 hex digits)")
+    return value
+
+
 def cmd_restart_agent(a, out):
     def work(say):
         try:
-            return live().restart_agent(a.start, out=say, accept_changes=a.accept_workspace_changes)
+            return live().restart_agent(a.start, out=say, accept_changes=a.accepted_changes or
+                                        a.accept_workspace_changes)
         except live().WorkspaceChanged as exc:
             # (files its agent loads at a start changed: shown, then asked - No first, never --fix's yes - and started
             # again with them right here; dead-end r9 s5a: it named --accept-workspace-changes to type)
@@ -2594,7 +2605,8 @@ def cmd_restart_agent(a, out):
             print(f"sandbox-ai kits: {printable(exc)}", file=sys.stderr)
             if not module("fixes").choice_asked("start it again with these changes"):
                 raise ValueError(f"{printable(a.start)}: its agent was not started again") from None
-            return live().restart_agent(a.start, out=say, accept_changes=True)
+            # (exactly what it showed: one planted while the question waited is named again - security r3, T1)
+            return live().restart_agent(a.start, out=say, accept_changes=exc.answer.get("digest") or True)
     return live().run_cli(work, a.json)
 
 

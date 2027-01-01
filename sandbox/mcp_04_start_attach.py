@@ -1,4 +1,4 @@
-# Part 4 of 5 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
+# Part 4 of 6 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
 # it and before the part after it, so that the names are the ones of mcp.py.
 def helper_command(name, plan, a, directory, sock, gateway):
     """The launcher's command for helper NAME (agent_sandbox.add_helpers; its network PLAN, server_network): the
@@ -464,199 +464,18 @@ def server_command(name, plan, a, directory, sock, gateway):
 
 
 def start_logged(cmd, directory, **options):
-    """Start a server's supervisor CMD with its output through the log reader (`mcp.py --internal-log DIR`,
-    a process of its own: the server outlives this launcher)."""
+    """Start a server's supervisor CMD with its output through the log reader (LOG_READER --internal-log DIR, as
+    `mcp.py --internal-log DIR`; a process of its own: the server outlives this launcher)."""
     read, write = os.pipe()
     try:
         with open(os.devnull, "rb") as null:
-            subprocess.Popen([*cached_script("mcp.py"), "--internal-log", str(directory)],
+            subprocess.Popen([*cached_script(LOG_READER), "--internal-log", str(directory)],
                              stdin=read, stdout=null, stderr=null, start_new_session=True)
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=write, stderr=write, start_new_session=True,
                                 **options)
     finally:
         os.close(read)
         os.close(write)
-
-
-def split_log(directory, stream):
-    """The supervisor's output from STREAM into DIRECTORY: the relay's tool-call records to mcp-calls.jsonl,
-    its questions to approvals/ID.json (and the outcome to ID.done once the call was decided), the rest to
-    supervisor.log. The relay writes these lines, never the server: the server's own stderr reaches this
-    stream only prefixed, and the relay is not dumpable, so the server cannot write to its stderr."""
-    directory = Path(directory)
-    approvals = directory / "approvals"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
-    # A write that fails (a full disk, a quota) loses that line only: the reader goes on reading, else the
-    # supervisor's next line found its output closed and the server's relay failed every call from then on, also
-    # once there was room again. What was lost is said in the file once a line can be written there again.
-    lost = {"supervisor.log": 0, "mcp-calls.jsonl": 0}
-    # Each log is rotated at MCP_LOG_PART (statedirs.rotate: renamed, compressed beside it, the oldest parts beyond
-    # their limit dropped) - a server that runs for weeks wrote hundreds of MB. The lock, held shared while this runs,
-    # tells gc to leave these logs to it.
-    lock = None
-    with contextlib.suppress(OSError):
-        lock = os.open(directory / ".log.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        fcntl.flock(lock, fcntl.LOCK_SH)
-    files, sizes = {}, {}
-
-    def rotated(name):
-        with contextlib.suppress(Exception):  # a log that cannot be rotated is written on
-            module = statedirs_module()
-            if module.rotate(directory / name, module.MCP_ARCHIVE_LIMIT, rotation_time()):
-                return True
-        return False
-
-    def reopen(name):
-        if files.get(name) is not None:
-            files.pop(name).close()
-        fd = os.open(directory / name, flags, 0o600)
-        sizes[name] = os.fstat(fd).st_size
-        files[name] = open(fd, "ab", buffering=0)
-
-    def write(name, data):
-        if lost[name]:
-            why = "not written (the disk was full or not writable)"
-            note = json.dumps({"event": "lost", "lines": lost[name], "server": directory.name, "reason": why}) + "\n" \
-                if name.endswith(".jsonl") else f"sandbox-ai: {lost[name]} lines of this log were {why}\n"
-            data = note.encode() + data
-        try:
-            if files.get(name) is None:
-                reopen(name)
-            view = memoryview(data)
-            while view:  # (unbuffered: a write cut short by the full disk is finished, or fails, here)
-                view = view[files[name].write(view):]
-            lost[name] = 0
-            sizes[name] += len(data)
-            if sizes[name] > MCP_LOG_PART:
-                files.pop(name).close()
-                if not rotated(name):
-                    sizes[name] = -(MCP_LOG_PART // 4)  # tried again after a quarter more
-                    files[name] = open(os.open(directory / name, flags, 0o600), "ab", buffering=0)
-                else:
-                    reopen(name)
-        except OSError:
-            lost[name] += 1
-
-    def private(path, data):
-        with contextlib.suppress(OSError):  # an unwritten question is never answered: its call is refused
-            write_private(path, data)
-
-    for name in lost:
-        with contextlib.suppress(OSError):
-            if os.lstat(directory / name).st_size > MCP_LOG_PART:
-                rotated(name)  # (grown before this version, or by a reader of an older one)
-        with contextlib.suppress(OSError):
-            reopen(name)
-    try:
-        for line in iter(lambda: stream.readline(1 << 20), b""):
-            if len(line) >= 1 << 20 and not line.endswith(b"\n"):
-                # A line longer than one read (the relay caps its records far below it: McpGateway.emit; this is the
-                # server's own noise, or a relay of another version): its rest is read and dropped - cut into pieces, its
-                # second piece was taken for a record of its own, its first one for a record that did not parse.
-                size = len(line)
-                while True:
-                    more = stream.readline(1 << 20)
-                    size += len(more)
-                    if not more or more.endswith(b"\n"):
-                        break
-                line = line[:4096] + f"... (a line of {size} bytes, cut here)\n".encode()
-            kind, _, rest = line.partition(b" ")
-            record = None
-            if kind in (b"sandbox-ai-mcp-call", b"sandbox-ai-mcp-ask"):
-                try:
-                    record = json.loads(rest)
-                except (ValueError, RecursionError):
-                    pass
-            if not isinstance(record, dict):
-                write("supervisor.log", line)
-                continue
-            record.setdefault("server", directory.name)
-            if kind == b"sandbox-ai-mcp-ask":
-                ident = str(record.get("id", ""))
-                if re.fullmatch(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}", ident) and approvals.is_dir():
-                    private(approvals / f"{ident}.json", record)  # (asked again: the same question, open once more)
-                    with contextlib.suppress(OSError):
-                        (approvals / f"{ident}.state").unlink(missing_ok=True)
-                continue
-            write("mcp-calls.jsonl", (json.dumps(record, ensure_ascii=False) + "\n").encode())
-            ident = str(record.get("question", ""))
-            if re.fullmatch(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}", ident) and (approvals / f"{ident}.json").exists():
-                approval = record.get("approval") if isinstance(record.get("approval"), dict) else {}
-                if str(approval.get("reason") or "").startswith(NOT_ANSWERED):
-                    # Nobody answered in time: no decision - the question stays open ("timed out"), answerable.
-                    private(approvals / f"{ident}.state", {"state": "timeout", "time": record.get("time")})
-                else:
-                    private(approvals / f"{ident}.done", {**approval, "id": ident})
-    finally:
-        for stream_ in files.values():
-            with contextlib.suppress(OSError):
-                stream_.close()
-        if lock is not None:
-            os.close(lock)
-
-
-def mcp_log_part(value=None, warn=None):
-    """(statedirs.mcp_log_part, the same) SANDBOX_AI_MCP_LOG_PART (VALUE: the variable's) as bytes, else 32 MiB: a value that is no positive number of
-    bytes ("32M") is said (WARN, default stderr) and the default taken - it broke every command at import."""
-    value = os.environ.get("SANDBOX_AI_MCP_LOG_PART", "") if value is None else value
-    try:
-        part = int(value.strip()) if value.strip() else None
-    except ValueError:
-        part = 0
-    if part is not None and not 0 < part < 1 << 40:
-        if warn is not None or not getattr(sys, "sandbox_ai_log_part_said", False):  # (once per process: two copies)
-            sys.sandbox_ai_log_part_said = True
-            (warn or (lambda text: print(text, file=sys.stderr)))(
-                f"sandbox-ai: SANDBOX_AI_MCP_LOG_PART={value[:40]!r} is no number of bytes: 32 MiB used")
-        part = None
-    return part or 32 << 20
-
-
-MCP_LOG_PART = mcp_log_part()  # statedirs.MCP_LOG_PART
-
-NOT_ANSWERED = "not answered yet"  # the start of runtime.NOT_ANSWERED: a call refused while its question stays open
-_statedirs = None
-
-
-def rotation_time():
-    """The time a rotated log's older part is named by (tests: their own)."""
-    return time.time()
-
-
-def statedirs_module():
-    global _statedirs
-    if _statedirs is None:
-        spec = importlib.util.spec_from_file_location("statedirs_for_mcp", HERE / "statedirs.py")
-        with LOADING:
-            if _statedirs is None:
-                loaded = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(loaded)
-                _statedirs = loaded
-    return _statedirs
-
-
-def write_private(path, data):
-    """PATH as JSON DATA that only you can read, replaced in one step (readers never see half a file)."""
-    temporary = path.with_name(f".{path.name}.{os.getpid()}")
-    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as stream:
-        json.dump(data, stream)
-    os.replace(temporary, path)
-
-
-def log_main(directory):
-    """`mcp.py --internal-log DIR`: split the supervisor's output (stdin) until it ends; questions also show up
-    as desktop notifications, as an agent's do."""
-    stop = threading.Event()
-    with contextlib.suppress(Exception):  # notifications are a convenience; the log must be written regardless
-        spec = importlib.util.spec_from_file_location("approvals_for_mcp", HERE / "approvals.py")
-        approvals = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(approvals)
-        threading.Thread(target=approvals.watch, args=(Path(directory) / "approvals", stop), daemon=True).start()
-    try:
-        split_log(directory, sys.stdin.buffer)
-    finally:
-        stop.set()
-    return 0
 
 
 def option_value(options, name):
@@ -737,7 +556,8 @@ RELEASE_MODE_OPTIONS = {"allow_tcp": "--allow-tcp", "allow_private": "--allow-ne
 
 def released_of(instance):
     """What was released for the running INSTANCE (its egress-released.json), {} when nothing."""
-    return egress_module().read_released(state_dir(instance) / egress_module().RELEASED_FILE)
+    return egress_module().read_released(state_dir(instance) / egress_module().RELEASED_FILE,
+                                         endpoint=definition_endpoint, host=definition_host)
 
 
 def serving_runs(name, runs=None):
@@ -921,10 +741,12 @@ def offline_released(name, wanted, out=print, runs=None):
             "instances": restarted, "kept": True, "message": text}
 
 
-def refused_records(name, limit=50):
-    """The newest LIMIT refused connections of server NAME and its instances (their egress-refused.jsonl), oldest
-    first: [{"time", "server", "address", "protocol", "port", "why", "release"}]."""
-    found = [record for instance in instances(name, include_stopped=True) for record in refused_of(instance, limit)]
+def refused_records(name, limit=50, every=None):
+    """The newest LIMIT refused connections of server NAME and its instances (EVERY: instances(NAME,
+    include_stopped=True), when known; their egress-refused.jsonl), oldest first: [{"time", "server", "address",
+    "protocol", "port", "why", "release"}]."""
+    every = instances(name, include_stopped=True) if every is None else every
+    found = [record for instance in every for record in refused_of(instance, limit)]
     return sorted(found, key=lambda record: str(record.get("time", "")))[-limit:]
 
 
@@ -1217,8 +1039,18 @@ def starts_module():
             if _starts is None:
                 loaded = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(loaded)
+                own = this_module()
+                if own is not None:  # (its module("mcp") is this one: `mcp list` ran a second mcp.py, 6 parts, 3 MiB)
+                    loaded._modules.setdefault("mcp", own)
                 _starts = loaded
     return _starts
+
+
+def this_module():
+    """The module this code runs in, where sys.modules holds it under its name (`sandbox-ai mcp`: __main__), else
+    None (loaded by path alone: nothing names it)."""
+    found = sys.modules.get(__name__)
+    return found if found is not None and getattr(found, "__dict__", None) is globals() else None
 
 
 def start_arguments(data, extra=(), run=None):

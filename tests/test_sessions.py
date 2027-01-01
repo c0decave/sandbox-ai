@@ -96,6 +96,7 @@ def make_session(name, backend="podman", pid=None, tmp_path=None, paused=False):
     directory = m.session_dir(name)
     for path in (directory, directory / "home", directory / "tmux"):
         path.mkdir(parents=True, exist_ok=True)
+    (directory / "home").chmod(0o700)  # (as sessions make it: the launcher refuses a HOME of another mode)
     data = {"agent": "codex", "options": ["--workspace", "/srv/w", "--backend", backend], "agent_args": [],
             "backend": backend, "workspace": "/srv/w", "cwd": "/", "created": "2026-10-31T00:00:00Z",
             "pod": f"agent-session-{name}"}

@@ -730,10 +730,26 @@ class LimitsDialog(QDialog):
                                        size=size_text(current["memory_high"])), role="secondary"))
         if note:
             form.addRow(plain_label(note, role="secondary"))
+        # Kept for its later starts (limits --keep, 0.2.92): checked by default - new limits are meant to stay; only
+        # where it has a kept start (its sandbox-ai says so: "keep"), else greyed out with why.
+        self.keep = QCheckBox(tr("Keep for later starts"))
+        known = bool((current or {}).get("keep"))
+        keepable = known or current is None and host == "local"
+        # (its limits not read: whether it has a kept start is not known either - offered, not ticked: a run without
+        # one refuses the whole change with --keep, "nothing to keep them in", and nothing was changed; review 092 app1)
+        self.keep.setChecked(known)
+        set_enabled(self.keep, keepable, tr("It has no kept start to keep them in (a task, or started with --no-keep), "
+                                            "or its sandbox-ai is older") if not keepable else None,
+                    tr("Its next start, restart and resume get these limits too (sandbox-ai limits --keep)"))
+        form.addRow(self.keep)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def keep_value(self):
+        """Whether the change is kept for its later starts too (--keep)."""
+        return self.keep.isEnabled() and self.keep.isChecked()
 
     def edits(self):
         return (("memory", tr("memory"), self.memory), ("cpus", tr("CPUs"), self.cpus), ("pids", tr("processes"),

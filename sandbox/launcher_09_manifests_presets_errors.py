@@ -773,7 +773,11 @@ def launch(argv, floor_by=None, preset_bridge=None, preset_catalogs=None):
     for _round in range(FIX_ROUNDS + 1):
         state.clear()
         try:
-            return launch_once(argv, floor_by, preset_bridge, state, preset_catalogs)
+            try:
+                return launch_once(argv, floor_by, preset_bridge, state, preset_catalogs)
+            except BaseException as exc:  # (the lookup begun before the checks, not ended yet: lookup_ahead)
+                settle_lookup(state.pop("lookup", None), stop=not isinstance(exc, Exception))
+                raise
         except OSError as exc:
             # A file where the start needs a folder (explain_os_error): moved aside after one question, and the start
             # is tried again - not only "mv ... then start again" to copy.
@@ -1344,6 +1348,98 @@ def git_login_fixes(a):
     return found
 
 
+def lookup_groups(a, llm=True):
+    """(wanted, remembered, the --llm server's) of the start A: the names its lookup in Podman's network asks - the
+    allowed names not remembered from its approvals, those remembered (apply_remembered_pins), the --llm server's
+    (none asked for without LLM)."""
+    allowed = allowed_hosts(a)
+    remembered = [name for name in getattr(a, "remembered_hosts", []) if name in allowed]
+    return ([name for name in allowed if name not in remembered], remembered,
+            load_llm_module().pinned_names(a) if a.llm and llm else [])
+
+
+def lookup_key(a, groups):
+    """What the lookup of GROUPS (lookup_groups) asks of the start A: the names, Podman's command, the network and
+    the image - one ahead (lookup_ahead) is taken only where the start asks the same."""
+    return (tuple(tuple(group) for group in groups), tuple(podman_command(a)), a.network or POD_NETWORK, a.image)
+
+
+def lookup_ahead(a):
+    """The start A's lookup of its allowed names in Podman's network (looked_up_together: one container for all of
+    them), begun now in a thread of its own - before the start's checks (validate), which take about as long (on a
+    Mac its ~170 ms ran after them, alone: performance round 0.2.92 start p2) - for taken_lookup at the place the
+    start looks them up. None where the start looks nothing up there itself: Bubblewrap, --vpn (through its tunnel),
+    a dry run, --fix-plan, a session's terminal (its supervisor looks them up), root, no names - or a name that is
+    no host name (validate refuses it: nothing is asked of DNS for it)."""
+    if a.backend != "podman" or a.vpn or a.dry_run or getattr(a, "fix_plan", False) or detachable(a) \
+            or os.geteuid() == 0:
+        return None
+    groups = lookup_groups(a)
+    names = [name for group in groups for name in group]
+    if not names or not all(isinstance(name, str) and len(name) <= 253 and re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", name) and all(re.fullmatch(
+                r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in name.split(".")) for name in names):
+        return None
+    # (its options as they are now: the checks go on changing A meanwhile; its client, for settle_lookup's STOP)
+    target = {"a": copy.copy(a), "lock": threading.Lock()}
+
+    def run(command, check=False, timeout=None, capture_output=False, **options):  # (subprocess.run's)
+        if capture_output:
+            options.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with target["lock"]:
+            if target.get("stopped"):
+                raise OSError("the start ended before its lookup began")
+            process = target["process"] = subprocess.Popen(command, **options)
+            target["name"] = command[command.index("--name") + 1]
+        with process:
+            try:
+                out, err = process.communicate(timeout=timeout)
+            except BaseException:
+                process.kill()
+                raise
+        if check and process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command, out, err)
+        return subprocess.CompletedProcess(command, process.returncode, out, err)
+    target["a"].lookup_run = run  # (resolve_pod_hosts: its client run so; A's own later lookups as before)
+    resolve = lambda names: resolve_pod_hosts(target["a"], names)  # noqa: E731
+    return {"key": lookup_key(a, groups), "target": target,
+            "result": in_background(lambda: looked_up_together(resolve, *groups, ahead=True),
+                                    what="looking up the allowed host names while the start's checks run")}
+
+
+def settle_lookup(early, stop=False):
+    """Ends the lookup EARLY (lookup_ahead) not taken or not waited for yet: waited for, its answer unused - with
+    STOP (Ctrl+C, a signal: the start ends now) its client is ended at once and its container removed, as on the
+    main thread (resolve_pod_hosts). No lookup outlives the start. None."""
+    if early is None:
+        return None
+    if not stop:
+        with contextlib.suppress(Exception):  # (its failure is the start's no longer)
+            early["result"]()
+        return None
+    target = early["target"]
+    with target["lock"]:
+        target["stopped"] = True
+        process = target.get("process")
+    if process is not None and process.poll() is None:
+        with contextlib.suppress(OSError):
+            process.kill()
+        remove_lookup(target["a"], target["name"])
+    return None
+
+
+def taken_lookup(a, early, groups):
+    """The lookup EARLY (lookup_ahead) for the start A whose names come in GROUPS now: the function its thread gives
+    (looked_up_ahead takes it), what it asks later asked with A - where A asks the same (lookup_key: the checks
+    changed nothing of it); else None once it has ended (settle_lookup), the names asked as before."""
+    if early is None:
+        return None
+    if early["key"] != lookup_key(a, groups):
+        return settle_lookup(early)
+    early["target"]["a"] = a
+    return early["result"]
+
+
 def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_catalogs=None):
     # STATE (launch's): gets "a", the start's options as far as they were read, and "defaults", your defaults.
     # FLOOR_BY: the floor that chose the mode of this start (the launch below), for MODES.check (--ask allow).
@@ -1413,6 +1509,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     a.preset_catalogs = dict(preset_catalogs)
     if state is not None:
         state["a"] = a
+    a.mount = later_mounts_win(a.mount)  # (one per destination: a preset's one yours replaces is never made or asked)
+    a.copy = later_copies_win(a.copy)  # (one per file of the HOME, as for --mount: the later one is copied in)
     check_mounts(a)  # (every --mount whose folder is not there, at once and with what makes each: fixes.py)
     floors = [m for m in (preset_mode, getattr(a, "mode_at_least", None)) if m]
     floor = max(floors, key=MODES.rank) if floors else None
@@ -1498,6 +1596,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     # A wildcard below a shared service given with --allow-host: confirmed by --yes or on a terminal (else validate()
     # refuses it, naming --allow-shared-wildcard); after the policy and the mode, which refuse it without a question.
     confirm_shared_wildcards(a)
+    if not a.image_variant:  # (a variant's image is named by check_image_variant: validate asks for it)
+        prefetch_image_check(a)  # Podman answers whether the image is there (and outdated) while the start goes on
     # What you approved "always" for this project joins the options before they are checked.
     remembered = [] if a.offline else apply_remembered_approvals(a) if a.max_approval_scope == "always" else \
         held_back_approvals(a)
@@ -1512,6 +1612,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     resolve_tmux(a)
     a.start_name = name_start(a)
     notes = [note for note in [resolve_keep(a)] if note]
+    prefetch_new_key(a)
     plan_kept_home(a)
     check_image_variant(a)  # before validate: its image checks see the variant's image (or none)
     # The run's id before its checks: what is made for this run alone is named by it (--mcp-service: the instance of
@@ -1520,6 +1621,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                               else f"{a.agent}-{os.urandom(4).hex()}")
     # Remote folders (sshfs://): a mount point of sandbox-ai's own for each, in their place - checked as any folder.
     plan_remote_mounts(a)
+    early_lookup = lookup_ahead(a)  # (its container runs while the checks do: taken below where they changed nothing)
+    if state is not None:
+        state["lookup"] = early_lookup  # (launch: ended before a refusal is said, fixed or the start tried again)
     validate(a)
     # The notes about the run itself: a session's (or a tmux start's) supervisor says them, and its terminal shows
     # what it says (sessions.wait_ready) - said here too, they came twice.
@@ -1840,17 +1944,21 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     # lines are said in its terminal by sessions.wait_ready): each step, how long a slow one took, "ready in N s".
     a.progress = progress = load_progress_module().Progress(enabled=not (a.probe or getattr(a, "mcp_socket_dir", None)))
     hosts = None
-    remembered = [name for name in getattr(a, "remembered_hosts", []) if name in allowed_hosts(a)]
-    wanted = [name for name in allowed_hosts(a) if name not in remembered]
     resolve = (lambda names: resolve_pod_hosts(a, names)) if a.backend == "podman" else resolve_hosts
-    # Podman: each lookup is a container of its own - one for all the names (looked_up_together), and while the MCP
-    # servers' sandboxes come up, begun before them. (With --vpn the names are resolved through the tunnel, once it
-    # is up, below.)
+    # Podman: each lookup is a container of its own - one for all the names (looked_up_together), begun before the
+    # start's checks (lookup_ahead), else while the MCP servers' sandboxes come up, begun before them. (With --vpn the
+    # names are resolved through the tunnel, once it is up, below.)
     pod_lookup = not a.vpn and a.backend == "podman"
-    groups = (wanted, remembered, load_llm_module().pinned_names(a) if a.llm else []) if pod_lookup else ()
-    ahead = in_background(lambda: looked_up_together(resolve, *groups, ahead=True),
-                          what="looking up the allowed host names while the MCP servers start") \
-        if pod_lookup and a.mcp and not a.probe else None
+    wanted, remembered, pinned = lookup_groups(a, llm=pod_lookup)
+    groups = (wanted, remembered, pinned) if pod_lookup else ()
+    early_lookup = state.get("lookup") if state is not None else early_lookup  # (launch's until it has ended)
+    ahead = taken_lookup(a, early_lookup, groups) if pod_lookup else settle_lookup(early_lookup)
+    if ahead is None and state is not None:
+        state.pop("lookup", None)
+    if ahead is None and pod_lookup and a.mcp and not a.probe:
+        ahead = in_background(lambda: looked_up_together(resolve, *groups, ahead=True),
+                              what="looking up the allowed host names while the MCP servers start")
+    looked_up = None
     lent_servers = []
     if a.mcp and not a.probe:
         # Each MCP server runs in its own sandbox and outlives this one. With --vpn, those that reach the network
@@ -1869,14 +1977,18 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             raise
         finally:
             looked_up = looked_up_ahead(ahead, resolve)  # waited for also when a server failed: no lookup outlives it
+            if state is not None:
+                state.pop("lookup", None)
     try:
         if not a.vpn:
-            if ahead is not None:
-                resolve = looked_up
-            elif pod_lookup:
+            if ahead is None and pod_lookup:
                 resolve = looked_up_together(resolve, *groups)
             if wanted:
                 progress.step(f"looking up {len(wanted)} allowed host name{'s' if len(wanted) != 1 else ''}")
+            if ahead is not None:  # (the MCP servers' waited for it; the one begun before the checks is waited for here)
+                resolve = looked_up if looked_up is not None else looked_up_ahead(ahead, resolve)
+                if state is not None:
+                    state.pop("lookup", None)
             try:
                 hosts = resolve(wanted)
             except Unresolved as exc:  # each name by itself: a required one refuses the start, any other resolves later
@@ -1968,6 +2080,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         # `sandbox-ai toolchain attach` puts one while it runs).
         for note in prepare_toolchains(a, session):
             print(f"agent-sandbox: note: toolchains: {printable(note)}", file=sys.stderr)
+        prepare_cpu_count(a, session)  # the CPU limit as a count for new shells (/sandbox/session/cpus.sh)
         a.canary_plan = plant_canaries(a, home, cleanup)  # after the auth copies and kits: never over them
         pair = claude_credential_pair(a, home)
         writeback = claude_writeback_state(pair) if pair and not a.probe else None
@@ -2351,14 +2464,21 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                     print(f"agent-sandbox: {printable(line)}", file=sys.stderr)
             except Exception as exc:  # noqa: BLE001
                 print(f"agent-sandbox: memory watch: {printable(str(exc))}", file=sys.stderr)
+            oom_kills = getattr(memory_watch, "oom_counted", 0) or 0
+            try:  # (where the watch saw no cgroup - macOS, --podman-url - the sandbox's own count: said here)
+                oom_kills, said = oom_at_end(a, memory_watch)
+                if said:
+                    print(f"agent-sandbox: {printable(said)}", file=sys.stderr)
+            except Exception as exc:  # noqa: BLE001 - never in the way of the rest of the clean-up
+                LOG.debug("launcher", "the sandbox's OOM kills were not read", exc)
             try:  # why the run ended, as far as this launcher knows it (exit.json "ended_by": sandbox-ai why)
                 cause = load_endcause_module()
                 facts = {**cause.end_facts(getattr(a, "start_facts", None), ended_at),
                          **(end_watch.facts(ended_at) if end_watch is not None else {}),
                          **({"pod_gone": a.pod_gone} if getattr(a, "pod_gone", None) else {})}
                 a.end_cause = cause.at_end(
-                    status, sys.exc_info()[1], getattr(memory_watch, "oom_counted", 0) or 0,
-                    list(getattr(memory_watch, "ended", None) or []),
+                    status, sys.exc_info()[1], oom_kills, list(getattr(memory_watch, "ended", None) or []),
+                    received=interrupted_by(sys.exc_info()[1]),
                     words=cause.read_record(END_RECORD.get("dir"), cause.LAST_WORDS, run=a.run_id), facts=facts)
                 # A signal its supervisor did not get: the agent's last commands (often its own kill or pkill), in
                 # launcher.log, on the terminal and in exit.json (sandbox-ai why).
@@ -2576,3 +2696,43 @@ def relay_start_error(control, status, environ=None, limit=4000):
     text = printable(text).strip()
     if text:
         note_start_error(text, environ)
+
+
+def sandbox_oom_kills(control, limit=32):
+    """The processes the kernel's OOM killer ended in the sandbox's cgroup, as its supervisor counted them at the
+    agent's end (runtime.OOM_FILE in CONTROL, the run's control directory: runtime.record_oom_kills); 0 when there is
+    none, it is no number or no regular file. Never through a link."""
+    if not control:
+        return 0
+    try:
+        fd = os.open(Path(control) / RUNTIME.OOM_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return 0
+        with os.fdopen(fd, "rb") as stream:
+            text = stream.read(limit).decode(errors="replace").strip()
+    except OSError:
+        return 0
+    return int(text) if text.isdigit() else 0
+
+
+def oom_at_end(a, memory_watch):
+    """(the OOM kills of the run, the line that says them or None): the resource watch's count (a local engine on
+    Linux, which said them itself), or the sandbox supervisor's when it counted more (sandbox_oom_kills: macOS, whose
+    container runs in podman machine's VM, --podman-url, or a run too short for the watch to find its cgroup) - said
+    here then, with the memory limit it ran into."""
+    counted = getattr(memory_watch, "oom_counted", 0) or 0
+    seen = sandbox_oom_kills(getattr(a, "control_dir", None))
+    if seen <= counted:
+        return counted, None
+    ended = seen - counted
+    limit = str(getattr(a, "memory", "") or "").strip().lower()
+    given = f" (--memory {limit})" if limit and limit != "none" else ""
+    return seen, (f"the sandbox ran out of memory{given}: the kernel ended {ended} process{'es' if ended != 1 else ''}; "
+                  "start with a larger --memory, or run fewer things at once")
+
+
+def interrupted_by(exc):
+    """SIGINT when EXC (what ended the launcher) is Ctrl+C's KeyboardInterrupt - a start interrupted before its agent
+    ran, or between its steps (why: "the supervisor got SIGINT", not "not known") -, else None."""
+    return signal.SIGINT if isinstance(exc, KeyboardInterrupt) else None

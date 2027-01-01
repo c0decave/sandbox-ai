@@ -2177,6 +2177,38 @@ def live_ask(approvals_dir):
     return stamp, isinstance(data, dict) and data.get("ask") == "allow"
 
 
+LOOKUPS_LOOKED_AGAIN = 4096  # lookups asked of the human that a change of the run's wildcards looks at again
+
+
+def wildcards_stamp(directory):
+    """What tells a change of the wildcards added to the run of the questions folder DIRECTORY (its wildcards.json,
+    net.wildcards_file): None while there is none."""
+    try:
+        info = os.stat(Path(directory).parent / "wildcards.json")
+    except OSError:
+        return None
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def again_below_wildcards(directory, asked, wildcards, extra=None):
+    """The lookups of ASKED ({file name: question}, asked of the human) that a wildcard of the run covers now, each
+    answered by WILDCARDS (answer_wildcard) as a new one below it is; one answered meanwhile (its .done), or gone, is
+    forgotten. EXTRA(question, record): the keywords for WILDCARDS (--ask allow's ask_human)."""
+    record = None
+    for name, question in list(asked.items()):
+        path = Path(directory) / name
+        if path.with_suffix(".done").exists() or not path.exists():
+            del asked[name]
+            continue
+        record = record or {**run_record(directory), "directory": str(Path(directory).parent)}
+        wildcard = under_wildcard(question, record)
+        if wildcard is None:
+            continue
+        del asked[name]
+        threading.Thread(target=wildcards, args=(question, record, wildcard),
+                         kwargs=extra(question, record) if extra else {}, daemon=True).start()
+
+
 def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wildcards=answer_wildcard, auto=False,
           autos=None):
     """Notify (notify-send) about every new question in DIRECTORY until STOP is set (the launcher runs this
@@ -2196,7 +2228,16 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
     title = f"sandbox-ai asks: {asker}" if asker else "sandbox-ai asks"
     last = None  # (the folder's stamp, when the look that found it began) of a look that left nothing to do again
     started_auto, live_stamp = auto, None
+    # The lookups asked of the human (file name: question), looked at again when the run's wildcards change: one the
+    # agent made before `net allow --allow-domain` (or a question's --domain) released its domain is answered then, as
+    # a new one below it is - its file was seen already, and each try of the agent only opened it again (Mac, r3 F1).
+    lookups_asked, wild_stamp = {}, wildcards_stamp(directory)
     while not stop.wait(interval):
+        stamp_wild = wildcards_stamp(directory)
+        if stamp_wild != wild_stamp:
+            wild_stamp = stamp_wild
+            again_below_wildcards(directory, lookups_asked, wildcards,
+                                  (lambda q, r: {"ask_human": lambda title, text: autos(q, r)}) if auto else None)
         # Pentest Mode (live_ask): every question answered at once from now on, those waiting too (looked at again)
         stamp_live, live = live_ask(directory) if not started_auto else (None, True)
         if stamp_live != live_stamp:
@@ -2250,6 +2291,8 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
             if auto and question.get("kind") != "browser" and not auto_skipped(question):  # browser: serve_browser
                 threading.Thread(target=autos, args=(question, record), daemon=True).start()
                 continue
+            if question.get("kind") == "dns" and len(lookups_asked) < LOOKUPS_LOOKED_AGAIN:
+                lookups_asked[path.name] = question
             if question.get("kind") not in ("browser", "canary"):  # they notify themselves
                 fresh.append(question)
         seen &= {path.name for path in files}

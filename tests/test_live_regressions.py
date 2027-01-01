@@ -1193,6 +1193,7 @@ def test_the_sessions_own_agent_is_swapped_and_its_home_kept(host):
     host.add_image("localhost/codex-sandbox:latest")
     directory = host.home / ".local/state/sandbox-ai/sessions/web"
     (directory / "home" / ".claude").mkdir(parents=True)
+    (directory / "home").chmod(0o700)  # (as sessions make it: the launcher refuses a HOME of another mode)
     (directory / "home" / ".claude" / "history.jsonl").write_text("{}")
     (directory / "session.json").write_text(json.dumps({
         "agent": "claude", "options": ["--backend", "podman", "--allow-host", "example.org"], "agent_args": [],

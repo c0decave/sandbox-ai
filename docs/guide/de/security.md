@@ -246,7 +246,20 @@ Kill-Switch hielte, aber ein einziger Kernel-Fehler zeigte Ihre Adresse); in den
 Jede Sandbox läuft mit Limits für Speicher, Swap, CPU und Prozesse (während des Laufs
 ändern Sie sie mit `sandbox-ai limits [LAUF] --memory 16g --swap 2g --cpus 4 --pids
 none`, das die systemd-Unit der Sandbox setzt oder, wo delegiert, ihre
-cgroup-Dateien; `limits [LAUF] --show` sagt, was sie jetzt hat, auch den belegten Swap):
+cgroup-Dateien - und die cgroup darunter, in der der Agent läuft, crun's `container`; `limits [LAUF] --show` sagt,
+was jetzt gilt, von dort aus nach oben gelesen, auch den belegten Swap). Die Größe von `/tmp` (`--tmp-size`) bleibt
+bis zum Neustart: `limits LAUF --tmp-size 6g` bietet `resume NAME --restart --tmp-size 6g` an. `--cpus` ist eine
+Quote; die Werkzeuge des Agenten bekommen sie als Anzahl, aufgerundet (`--cpus 1.5`: 2): `OMP_NUM_THREADS` (so folgen
+`nproc` und `make -j$(nproc)`), `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `NUMEXPR_MAX_THREADS`, `GOMAXPROCS`,
+`CARGO_BUILD_JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `UV_CONCURRENT_BUILDS`, `PYTHON_CPU_COUNT`, `MAKEFLAGS=-jN`,
+`-XX:ActiveProcessorCount=N` an `JAVA_TOOL_OPTIONS` angehängt; `SANDBOX_AI_CPUS` ist das Limit. Eine Variable, die Sie
+übergeben (`--env`), bleibt Ihre. Nach `limits --cpus N` bekommen neue Shells die neue Anzahl
+(`/sandbox/session/cpus.sh`); laufende Prozesse behalten ihre.
+`limits LAUF ... --keep` schreibt die neuen Werte auch in die gespeicherten Optionen ihres behaltenen Starts (wie
+`resume NAME --memory 16g` sie behält; `none` bleibt kein Limit), so dass ihr nächster Start, Neustart und Resume
+sie nutzen; `--show` markiert sie `(kept)` oder `(later starts: X)`. Eine Aufgabe oder ein Start mit `--no-keep` hat
+nichts, worin sie bleiben (gesagt, nichts geändert). Der Limits-Dialog der App und des Web: *Für spätere Starts
+behalten*, standardmäßig an; die Last-Warnungen eines behaltenen Starts schlagen `--keep` mit vor.
 
 | Option | Standard | `none` |
 |---|---|---|
@@ -298,7 +311,7 @@ Der Starter jedes Laufs zeichnet alle 10 Sekunden auf, was der Lauf nutzt (`moni
 
 Die Reihen liegen im Log-Ordner des Projekts: `monitor-TIME-RUN.jsonl` (jede Probe, ein Tag), `monitor-1m-...` (Minuten, eine Woche), `monitor-1h-...` (Stunden, 30 Tage); nach dem Lauf von `sandbox-ai gc` komprimiert, mit den anderen Logs entfernt (`log_days`). Ein Starter zugleich zeichnet auch den Host auf (CPU belegt, Last, freier Speicher, Swap, Platten-E/A, Netz, Prozesse; unter macOS nur Last, Speicher, Swap, Netz und Threads).
 
-Warnungen, jede mit dem, was hilft: Speicher bei 90 % des Limits, ein Out-of-Memory-Kill, das CPU-Limit, das einen Lauf zwei Minuten bremst, ein Lauf, der auf seine Platte wartet, ein 30 Minuten untätiger Lauf, der ein GiB oder mehr hält, Prozesse nahe `--pids`, der Host knapp an Speicher oder am Swappen. Sie werden zu Schutz-Einträgen (Popups in der App und der Weboberfläche, eine gruppierte Desktop-Benachrichtigung), Aktivitätseinträgen (Art `resources`) und Zeilen der Reihe.
+Warnungen, jede mit dem, was hilft: Speicher bei 90 % des Limits, ein Out-of-Memory-Kill, das CPU-Limit, das einen Lauf zwei Minuten bremst, ein Lauf, der auf seine Platte wartet, ein 30 Minuten untätiger Lauf, der ein GiB oder mehr hält, Prozesse nahe `--pids`, der Host knapp an Speicher oder am Swappen. Sie werden zu Schutz-Einträgen (Popups in der App und der Weboberfläche, eine gruppierte Desktop-Benachrichtigung), Aktivitätseinträgen (Art `resources`) und Zeilen der Reihe. Aufs Handy (`sandbox-ai notify`, Ereignis `limits`) geht keine davon: nur ein Lauf, der bei 95 % eines Limits arbeitet (einmal je Episode), ein Out-of-Memory-Kill und ein Prozess, den die Speicherüberwachung beendete.
 
 - `sandbox-ai top [--host HOST] [--project DIR] [--sort cpu|mem|io|net|pids] [--json] [--watch [S]]`: was jetzt läuft, das Schwerste zuerst, mit den Summen des Hosts und Warnungen und Vorschlag jedes Laufs (ein Lauf ohne Blick eines Collectors wird eine Sekunde lang gemessen; `--no-measure` nie).
 - `sandbox-ai stats usage [--since 7d] [--by project|run|agent] [--project DIR] [--json] [--series]`: Mittelwerte, Spitzen und Summen des Fensters (`--since` 15m bis 30d), die größten Verbraucher, Läufe, die untätig Speicher hielten, Warnungen, die Summen des Hosts; `--series` fügt Daten je Zeitfenster für Diagramme hinzu.

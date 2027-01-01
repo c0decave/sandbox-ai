@@ -344,8 +344,10 @@ def restart(parent, title, call, source=None, accept=False, after=None):
     for first by the caller -, then what it said (restarted); refused for files its agent runs or reads at a start that
     changed in the workspace, they are shown and "Accept and restart" offered. AFTER: run once it ended, either way."""
     def done(result, error):
+        # (accepted: exactly the files shown - the refusal's digest; a host before 0.2.92 names none)
         restarted(parent, title, result, error, retry=None if accept else
-                  lambda: restart(parent, title, call, source=source, accept=True, after=after))
+                  lambda: restart(parent, title, call, source=source,
+                                  accept=getattr(error, "digest", None) or True, after=after))
         if after is not None:
             after()
     background(lambda: call(accept), owner=parent, work=True, source=source, timeout=150, done=done)

@@ -1659,6 +1659,21 @@ TEXTS = {
     'No samples in this window yet.': {
         'en': 'No samples in this window yet.',
         'de': 'Noch keine Messungen in diesem Zeitraum.'},
+    'not measured': {
+        'en': 'not measured',
+        'de': 'nicht gemessen'},
+    "Not measured: this host gives the run's cgroup no io controller (systemd: Delegate=io for user@.service) and its processes cannot be read.": {
+        'en': "Not measured: this host gives the run's cgroup no io controller (systemd: Delegate=io for user@.service) and its processes cannot be read.",
+        'de': 'Nicht gemessen: Dieser Rechner gibt der cgroup des Laufs keinen io-Controller (systemd: Delegate=io für user@.service), und seine Prozesse lassen sich nicht lesen.'},
+    'Not measured: its processes cannot be read.': {
+        'en': 'Not measured: its processes cannot be read.',
+        'de': 'Nicht gemessen: Seine Prozesse lassen sich nicht lesen.'},
+    "Not measured: the run has no network of its own (its traffic is the host's).": {
+        'en': "Not measured: the run has no network of its own (its traffic is the host's).",
+        'de': 'Nicht gemessen: Der Lauf hat kein eigenes Netz (sein Verkehr ist der des Rechners).'},
+    'Not measured: podman stats gives no network figures for this run.': {
+        'en': 'Not measured: podman stats gives no network figures for this run.',
+        'de': 'Nicht gemessen: podman stats liefert für diesen Lauf keine Netzwerkzahlen.'},
     'Other folder…': {
         'en': 'Other folder…',
         'de': 'Anderer Ordner…'},

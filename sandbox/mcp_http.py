@@ -45,13 +45,11 @@ whose "endpoint" event names where the messages are POSTed (same scheme, host an
 """
 import base64
 import contextlib
-import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
-import ssl
 import sys
 import threading
 import time
@@ -220,34 +218,65 @@ def https_proxy_of(host):
     return parts.hostname, parts.port or 80, login
 
 
-class PublicHTTPSConnection(http.client.HTTPSConnection):
-    """An HTTPS connection to a public host only (public_addresses: the address connected to is one that was
-    checked, never a second lookup), TLS against the system's certificates with the name checked; through this host's
-    https_proxy where one is set (CONNECT: the proxy resolves the name)."""
+# http.client and ssl (with email's parser: ~12 ms and 2 MiB) are loaded at the first connection, never for the URL
+# checks (checked_url, checked_remote_url): `mcp list`, `mcp show` and every start that reads a definition with an
+# endpoint or a remote server loaded them for those alone (performance 0.2.92 p2).
+MAKING = threading.Lock()
 
-    def __init__(self, host, port, timeout):
-        proxy = https_proxy_of(host)
-        context = ssl.create_default_context()
-        if proxy is None:
-            super().__init__(host, port, timeout=timeout, context=context)
-        else:
-            super().__init__(proxy[0], proxy[1], timeout=timeout, context=context)
-            self.set_tunnel(host, port, headers={"Proxy-Authorization": proxy[2]} if proxy[2] else None)
-        self.target = host
 
-    def connect(self):
-        if self._tunnel_host:
-            return super().connect()
-        last = None
-        for address in public_addresses(self.host, self.port):
-            try:
-                sock = socket.create_connection((str(address), self.port), self.timeout)
-                break
-            except OSError as exc:
-                last = exc
-        else:
-            raise last or OSError(f"{self.host} cannot be reached")
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+def https_connection_class():
+    """PublicHTTPSConnection (made at its first use, once)."""
+    made = globals().get("PublicHTTPSConnection")
+    if made is not None:
+        return made
+    with MAKING:
+        if "PublicHTTPSConnection" not in globals():
+            globals()["PublicHTTPSConnection"] = made_https_connection_class()
+    return globals()["PublicHTTPSConnection"]
+
+
+def __getattr__(name):
+    """mcp_http.PublicHTTPSConnection made at its first use (https_connection_class)."""
+    if name == "PublicHTTPSConnection":
+        return https_connection_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def made_https_connection_class():
+    """The class PublicHTTPSConnection (http.client and ssl loaded for it)."""
+    import http.client
+    import ssl
+
+    class PublicHTTPSConnection(http.client.HTTPSConnection):
+        """An HTTPS connection to a public host only (public_addresses: the address connected to is one that was
+        checked, never a second lookup), TLS against the system's certificates with the name checked; through this
+        host's https_proxy where one is set (CONNECT: the proxy resolves the name)."""
+
+        def __init__(self, host, port, timeout):
+            proxy = https_proxy_of(host)
+            context = ssl.create_default_context()
+            if proxy is None:
+                super().__init__(host, port, timeout=timeout, context=context)
+            else:
+                super().__init__(proxy[0], proxy[1], timeout=timeout, context=context)
+                self.set_tunnel(host, port, headers={"Proxy-Authorization": proxy[2]} if proxy[2] else None)
+            self.target = host
+
+        def connect(self):
+            if self._tunnel_host:
+                return super().connect()
+            last = None
+            for address in public_addresses(self.host, self.port):
+                try:
+                    sock = socket.create_connection((str(address), self.port), self.timeout)
+                    break
+                except OSError as exc:
+                    last = exc
+            else:
+                raise last or OSError(f"{self.host} cannot be reached")
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+    return PublicHTTPSConnection
 
 
 def challenge_params(header):
@@ -437,7 +466,8 @@ class Bridge:
 
     def connection(self):
         if self.remote:
-            return PublicHTTPSConnection(self.host, self.port, self.timeout)
+            return https_connection_class()(self.host, self.port, self.timeout)
+        import http.client
         return http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
 
     def cut_problem(self):
@@ -555,6 +585,8 @@ class Bridge:
             return self.sent(connection, message, method, path, headers, body, deadline)
 
     def sent(self, connection, message, method, path, headers, body, deadline):
+        import http.client
+        import ssl
         # The deadline holds for the status line and the headers too: their reads wait up to the timeout each, and a
         # server that sends a byte of its headers now and then held the call for ever (review 2026-12-02 r2-7).
         # When it has passed, the connection is shut: what reads it then ends at once.

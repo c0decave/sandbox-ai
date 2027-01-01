@@ -1778,6 +1778,19 @@ def systemd_quote(word):
     return f'"{escaped}"'
 
 
+XDG_FOLDERS = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")
+
+
+def xdg_folders(environ=None):
+    """{name: folder} of the XDG folders set here (absolute: the spec ignores a relative one), for a timer's run: it
+    reads the configuration and state that the command which made it wrote. launchd hands a job no shell variable,
+    systemd only its manager's - before, `update mode auto` saved its mode in XDG_CONFIG_HOME's defaults.json and the
+    timer's run read ~/.config's (review 0.2.92 hosts r3)."""
+    environ = os.environ if environ is None else environ
+    return {key: environ[key] for key in XDG_FOLDERS
+            if os.path.isabs(environ.get(key) or "") and not any(c in environ[key] for c in "\n\r\0")}
+
+
 def tick_command():
     return [sys.executable, "-I", str(HERE / "main.py"), "schedule", "tick"]
 
@@ -1792,6 +1805,7 @@ def systemd_units(command=None, path=None, timer=None):
         timer["marker"], "[Unit]", f"Description={timer['description']}", "",
         "[Service]", "Type=oneshot", "ExecStart=" + " ".join(systemd_quote(word) for word in command),
         "Environment=" + systemd_quote(f"PATH={path}"),
+        *("Environment=" + systemd_quote(f"{key}={value}") for key, value in xdg_folders().items()),
         "# The runs it starts outlive the tick: only the tick itself ends with it.", "KillMode=process", ""])
     units = "\n".join([
         timer["marker"], "[Unit]", f"Description={timer['description'].split(':')[0]}: {timer['every']}", "",
@@ -1809,7 +1823,7 @@ def launchd_plist(command=None, path=None, log=None, timer=None):
     import plistlib
     return plistlib.dumps({"Label": timer["label"], "ProgramArguments": list(command),
                            "StartInterval": timer["interval"], "RunAtLoad": True, "AbandonProcessGroup": True,
-                           "ProcessType": "Background", "EnvironmentVariables": {"PATH": path},
+                           "ProcessType": "Background", "EnvironmentVariables": {"PATH": path, **xdg_folders()},
                            "StandardOutPath": log, "StandardErrorPath": log})
 
 

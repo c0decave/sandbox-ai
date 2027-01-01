@@ -97,6 +97,32 @@ class ListOption(argparse._AppendAction):
         setattr(namespace, self.dest, current)
 
 
+class LazyHelpAppend(argparse._AppendAction):
+    """action="append" whose help (a function giving the text) is read where it is shown or asked for: an agent's
+    --AGENT-enable says its features, from the agent's own module - eleven modules every start loaded for its parser
+    (11 ms, 2 MiB held while it ran: performance round 0.2.92 start p2). The same text whenever it is read."""
+
+    @property
+    def help(self):
+        found = self.__dict__.get("_help_text")
+        if callable(found):
+            found = self.__dict__["_help_text"] = found()
+        return found
+
+    @help.setter
+    def help(self, value):
+        self.__dict__["_help_text"] = value
+
+
+class StartParser(argparse.ArgumentParser):
+    """The launcher's ArgumentParser: Python 3.14's add_argument formats each help to check it (_check_help) - a
+    LazyHelpAppend's is checked where it is shown instead (argparse formats it there)."""
+
+    def _check_help(self, action):
+        if not isinstance(action, LazyHelpAppend):
+            super()._check_help(action)
+
+
 def spread_lists(tokens):
     """TOKENS (canonical: long option names, as canonical_options writes them) with each value of a LIST_OPTIONS
     option given as its items, one option each (--allow-host a,b: --allow-host a --allow-host b; --allow-tcp=X,Y:
@@ -182,7 +208,7 @@ def build_parser(agent=None):
     --help name (parsing is the same)."""
     # No prefix matching: abbreviations must not reach internal or forbidden options.
     agent = agent if agent in AUTH_TARGETS else None
-    p = argparse.ArgumentParser(prog="sandbox-ai", usage=f"sandbox-ai {agent or 'AGENT'} [OPTIONS] [-- AGENT ARGS]",
+    p = StartParser(prog="sandbox-ai", usage=f"sandbox-ai {agent or 'AGENT'} [OPTIONS] [-- AGENT ARGS]",
                                 description=(f"Start {AGENT_TITLES.get(agent, agent)} in a sandbox: " if agent else
                                              "Start a coding agent in a sandbox: ") +
                                 "rootless Podman (or Bubblewrap) and Firejail, behind a firewall and a connection "
@@ -971,28 +997,28 @@ def build_parser(agent=None):
                    help="The agents --with get no terminal of their own: only the agent calls them, in their one-shot "
                         "mode (as before 0.2.53)")
     p.add_argument("--mcp-approvals-dir", type=Path, help=argparse.SUPPRESS)
-    p.add_argument("--hermes-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_hermes_module().help_text())
-    p.add_argument("--qwen-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_qwen_module().help_text())
-    p.add_argument("--goose-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_goose_module().help_text())
-    p.add_argument("--openhands-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_openhands_module().help_text())
-    p.add_argument("--nanobot-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_nanobot_module().help_text())
-    p.add_argument("--letta-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_letta_module().help_text())
-    p.add_argument("--opencode2-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_opencode2_module().help_text())
-    p.add_argument("--pi-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_pi_module().help_text())
-    p.add_argument("--omp-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_omp_module().help_text())
-    p.add_argument("--vibe-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_vibe_module().help_text())
-    p.add_argument("--zcode-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
-                   help=load_zcode_module().help_text())
+    p.add_argument("--hermes-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_hermes_module().help_text())
+    p.add_argument("--qwen-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_qwen_module().help_text())
+    p.add_argument("--goose-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_goose_module().help_text())
+    p.add_argument("--openhands-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_openhands_module().help_text())
+    p.add_argument("--nanobot-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_nanobot_module().help_text())
+    p.add_argument("--letta-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_letta_module().help_text())
+    p.add_argument("--opencode2-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_opencode2_module().help_text())
+    p.add_argument("--pi-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_pi_module().help_text())
+    p.add_argument("--omp-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_omp_module().help_text())
+    p.add_argument("--vibe-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_vibe_module().help_text())
+    p.add_argument("--zcode-enable", action=LazyHelpAppend, default=[], metavar="FEATURE[,FEATURE...]",
+                   help=lambda: load_zcode_module().help_text())
     p.add_argument("--config", type=Path, metavar="FILE",
                    help=f"Project configuration (default: {CONFIG_NAME} in the main workspace, if trusted)")
     p.add_argument("--no-config", action="store_true", help=f"Ignore {CONFIG_NAME}")

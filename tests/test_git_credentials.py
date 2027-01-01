@@ -366,6 +366,7 @@ def test_inside_agent_writable_trees_is_given_with_a_warning(tmp_path, capsys, m
     s.validate(s.parse_args(["claude", "--workspace", f"{work},{second}", "--git-credentials", str(in_second)]))
     assert "agent can change" in capsys.readouterr().err
     in_state = lines(state, row)
+    state.chmod(0o700)  # (a --state-dir is yours alone: validate refuses another mode)
     given_with_warning(tmp_path, capsys, "agent can change", "--state-dir", str(state), "--git-credentials",
                        str(in_state))
     in_rw = lines(rw, row)

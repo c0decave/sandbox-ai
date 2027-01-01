@@ -93,6 +93,7 @@ What is offered:
 | **A publish login** | For `--publish KIND`: token kept as `KIND_TOKEN`, login added; named SECURITY: the agent can publish as you. |
 | **A gone MCP image** | Pulled again by its digest (the very image of a signed catalog). One added unsigned or named by a project file is said UNSIGNED; in `high` and `paranoid` only shown with its command. |
 | **A `--mount` folder not there** | Made empty, 0700, with its parents: `sandbox-ai folder create -- DIR`. |
+| **A `--state-dir` not private** | Made yours alone: `chmod 700 -- DIR` (the agent's HOME is 0700). |
 
 Details of the offers:
 
@@ -762,7 +763,7 @@ reached, the finding survives a resume. `--llm URL --model NAME` uses a real mod
 
 A preset is a ready setup to start from: launcher options, MCP servers, a ruleset and a first task for the agent, with placeholders for what only you know (a folder, a port, a device).
 
-- The command line wins over the preset; your project file, defaults, the security mode and the administrator's policy apply as always.
+- Order: project file < preset < command line - the preset's options win over your project file's (`--memory 2g` in `.sandbox-ai.json`, `--memory 3g` in the preset: 3g), the command line wins over both; defaults, the security mode and the administrator's policy apply as always.
 - A preset's `--mode` is a floor: it raises a laxer mode, never lowers a stricter one from your project file or defaults (a `--mode` you type wins).
 
 ```bash

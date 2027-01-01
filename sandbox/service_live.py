@@ -587,6 +587,82 @@ def get(start, name, to=None, offset=0, as_json=False, out=print, stdout=None):
     return {"ok": True, "name": row["name"], "to": str(path)}
 
 
+def get_on_host(host, argv, run=None, out=print, stdout=None):
+    """`sandbox-ai service get HOST:START FILE [--to PATH|-]` (ARGV: get START FILE ..., START that host's name of it):
+    the file of a start of HOST (sandbox-ai hosts) fetched from there piece by piece - `service get START FILE --json
+    --offset N` there, as the app fetches one - and written HERE, as get() writes one (PATH: a file that is not there,
+    or a folder; -: standard output). Before, the whole command ran there: the file landed on that host and "FILE ->
+    PATH" named that host's path (review 0.2.92 mcp r2). Its exit status; a failure said, nothing half written left."""
+    import base64
+    args = parser().parse_args(argv)
+    if run is None:
+        spec = importlib.util.spec_from_file_location("sandbox_hosts_for_service_get", HERE / "hosts.py")
+        hosts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hosts)
+        run = hosts.run
+
+    def pieces():
+        offset = 0
+        while True:
+            status, text, err = run(host, ["service", "get", args.start, args.name, "--json", "--offset", str(offset)],
+                                    timeout=300)
+            try:
+                answer = json.loads(text)
+            except (TypeError, ValueError, RecursionError):
+                answer = None
+            if not isinstance(answer, dict) or answer.get("ok") is not True or not isinstance(answer.get("data"), str):
+                said = answer.get("error") if isinstance(answer, dict) and isinstance(answer.get("error"), str) else \
+                    " ".join((str(err or text or "").strip().splitlines() or [f"exit status {status}"])[-2:])
+                raise refused(f"{host}: {printable(said)[:600]}")
+            data = base64.b64decode(answer["data"], validate=True)
+            yield data
+            offset += len(data)
+            if not answer.get("more") or not data:
+                return
+    path = None
+    try:
+        if args.to == "-":
+            target = stdout or sys.stdout.buffer
+            for data in pieces():
+                target.write(data)
+            target.flush()
+            return 0
+        path = Path(args.to or Path(args.name).name).expanduser()
+        if path.is_dir():
+            path = path / Path(args.name).name
+        try:
+            target = open(path, "xb")
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file() or not launcher().FIXES.choice_asked(
+                    f"{printable(path)} is there already: replace it"):
+                path = None
+                raise refused(f"{printable(args.to or Path(args.name).name)} is there already: give another --to") \
+                    from None
+            temporary = path.with_name(f".{path.name}.part-{os.getpid()}")
+            with open(temporary, "xb") as target:
+                try:
+                    for data in pieces():
+                        target.write(data)
+                except BaseException:
+                    target.close()
+                    temporary.unlink()
+                    path = None
+                    raise
+            os.replace(temporary, path)
+        else:
+            with target:
+                for data in pieces():
+                    target.write(data)
+    except (OSError, ValueError) as exc:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink()
+        print(f"sandbox-ai service: {printable(getattr(exc, 'strerror', None) or exc)}", file=sys.stderr)
+        return 1
+    out(f"{printable(args.name)} -> {printable(path)}")
+    return 0
+
+
 def service_entry(start, name):
     """(entry, record, the run.json entry of its service NAME) of the running start START; Refused otherwise."""
     entry, record = start_entry(start)

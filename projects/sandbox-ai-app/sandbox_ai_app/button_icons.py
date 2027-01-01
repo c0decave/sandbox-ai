@@ -178,6 +178,8 @@ SVGS = {
     "link-ok": _svg('<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>'),
     "link-wait": _svg('<circle cx="12" cy="12" r="6.5"/><path d="M12 8.5V12l2.5 1.5"/>'),
     "link-lost": _svg('<circle cx="12" cy="12" r="6.5"/><path d="M9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6"/>'),
+    # (a square, as on a player: the selected start stopped - Stop all's is this square with another behind it)
+    "stop": _svg('<rect x="5.5" y="5.5" width="13" height="13" rx="2"/>'),
     "stop-all": _svg('<rect x="7.5" y="7.5" width="13" height="13" rx="2"/><path d="M3.5 16.5V5.5a2 2 0 0 1 2-2h11"/>'),
 }
 

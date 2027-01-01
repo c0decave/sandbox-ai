@@ -13,7 +13,7 @@ import calendar
 import functools
 import time
 
-from PySide6.QtCore import QItemSelectionModel, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QTreeWidget, QTreeWidgetItem
 
@@ -334,6 +334,26 @@ class StartTree(QTreeWidget):
             walk(self.topLevelItem(index))
         return found
 
+    def selected_in_order(self):
+        """The rows selected, top to bottom as every_item() lists them (folded and hidden ones too): from the
+        selection's ranges, not a walk over every row - 300 rows selected, each command that ended asked for them
+        three times (the buttons), 5100 rows walked each time (performance round 0.2.92, app pages p2)."""
+        model, found = self.model(), {}
+        for part in self.selectionModel().selection():
+            parent = part.parent()
+            for row in range(part.top(), part.bottom() + 1):
+                index = model.index(row, 0, parent)
+                path, at = [], index
+                while at.isValid():
+                    path.append(at.row())
+                    at = at.parent()
+                key = tuple(reversed(path))
+                if key not in found:
+                    item = self.itemFromIndex(index)
+                    if item is not None:
+                        found[key] = item
+        return [found[key] for key in sorted(found)]
+
     def start_items(self):
         return [item for item in self.every_item() if item.data(0, KIND_ROLE) == "start"]
 
@@ -427,6 +447,10 @@ class StartTree(QTreeWidget):
         return found[0], found[1]
 
     def find_item(self, row_id):
+        """The row of ROW_ID, or None: by fill()'s index of the rows it made (the page keeps a selection of 300 rows
+        after a rebuild: each was a walk over every row - performance round 0.2.92, app pages p2), else by a walk."""
+        if self.plan is not None and isinstance(self.items_by_id, dict):
+            return self.items_by_id.get(row_id)
         return next((item for item in self.every_item() if item.data(0, ID_ROLE) == row_id), None)
 
     def selected_item(self):
@@ -451,28 +475,39 @@ class StartTree(QTreeWidget):
         what it is, KEY the start it is (or stands for). COLOR: a theme colour name; TIP: the first cell's tooltip;
         SORT: values to sort by, column by column (None: the text); ICON: a Board part kind whose icon the first cell
         shows; EXPANDABLE: it can be opened before it has rows below it (what runs for a start, read once opened)."""
-        item = TreeItem()
-        self.set_cells(item, cells, color, tip, sort, bold, icon, expandable)
-        item.setData(0, ID_ROLE, row_id)
-        item.setData(0, KIND_ROLE, kind)
-        item.setData(0, KEY_ROLE, key)
+        item = self.new_item(row_id, kind, cells, key, color, tip, sort, bold, icon, expandable)
         if parent is None:
             self.addTopLevelItem(item)
         else:
             parent.addChild(item)
         return item
 
-    def set_cells(self, item, cells, color=None, tip=None, sort=None, bold=False, icon=None, expandable=False):
+    def new_item(self, row_id, kind, cells, key=None, color=None, tip=None, sort=None, bold=False, icon=None,
+                 expandable=False):
+        """add_row's row, in no tree yet."""
+        item = TreeItem()
+        self.set_cells(item, cells, color, tip, sort, bold, icon, expandable)
+        item.setData(0, ID_ROLE, row_id)
+        item.setData(0, KIND_ROLE, kind)
+        item.setData(0, KEY_ROLE, key)
+        return item
+
+    def set_cells(self, item, cells, color=None, tip=None, sort=None, bold=False, icon=None, expandable=False,
+                  columns=None):
         """The cells of ITEM (add_row's CELLS, COLOR, TIP, SORT, BOLD, ICON, EXPANDABLE); what an earlier call set and
-        this one does not (a tooltip, a colour, bold) goes."""
-        if icon:
-            from .board_icons import icon as kind_icon
-            item.setIcon(0, kind_icon(icon))
-        policy = QTreeWidgetItem.ChildIndicatorPolicy
-        item.setChildIndicatorPolicy(policy.ShowIndicator if expandable else
-                                     policy.DontShowIndicatorWhenChildless)
+        this one does not (a tooltip, a colour, bold) goes. COLUMNS: only those cells (update_cells: the others, the
+        icon and the fold's indicator are as these fields say already)."""
+        if columns is None:
+            if icon:
+                from .board_icons import icon as kind_icon
+                item.setIcon(0, kind_icon(icon))
+            policy = QTreeWidgetItem.ChildIndicatorPolicy
+            item.setChildIndicatorPolicy(policy.ShowIndicator if expandable else
+                                         policy.DontShowIndicatorWhenChildless)
         brush = QBrush(QColor(theme.color(color))) if color else None
         for column, value in enumerate(cells):
+            if columns is not None and column not in columns:
+                continue
             text = "" if value is None else str(value)
             item.setText(column, elide(text))
             item.setData(column, SORT_ROLE, sort[column] if sort and column < len(sort) and sort[column] is not None
@@ -502,10 +537,14 @@ class StartTree(QTreeWidget):
         shown, items = self.plan, self.items_by_id
         if self.same_rows(plan):
             for _, ident, _, _, fields in plan:
-                if shown.get(ident) != fields:
-                    self.set_cells(items[ident], **fields)
+                before = shown.get(ident)
+                if before != fields:
+                    self.update_cells(items[ident], before, fields)
             self.plan = {ident: fields for _, ident, _, _, fields in plan}
             return None
+        groups = self.fill_tops(plan, structure, expanded)
+        if groups is not None:
+            return groups
         self.clear()
         items = {}
         for parent, ident, kind, key, fields in plan:
@@ -517,6 +556,61 @@ class StartTree(QTreeWidget):
         self.structure, self.items_by_id, self.look = structure, items, _look()
         self.plan = {ident: fields for _, ident, _, _, fields in plan}
         return groups
+
+    def fill_tops(self, plan, structure, expanded):
+        """fill() when the tree holds PLAN's top rows (the hosts) in their order, in the order given (no column sorts
+        it), and only some of them have other rows below (a host's answer with a new start there, a start of this
+        machine that came): those are built again in their place, the others' cells set in place - each host's
+        answer built every row of every host again (1500 starts here: 260 ms for a new start on a host; performance
+        round 0.2.92, app pages p2). Every group is opened or closed as EXPANDED says and no row is current, as after
+        a whole build. Returns fill()'s groups, or None when the whole tree is to be built."""
+        if self.plan is None or self.look != _look() or self.header().sortIndicatorSection() >= 0:
+            return None
+        new, old = _tops(structure), _tops(self.structure)
+        if new is None or old is None or [top for top, _, _ in new] != [top for top, _, _ in old]:
+            return None
+        shown, known, items, groups, built = self.plan, self.items_by_id, {}, [], []
+        for (top, start, end), (_, was_start, was_end) in zip(new, old):
+            if structure[start:end] == self.structure[was_start:was_end]:
+                for _, ident, _, _, fields in plan[start:end]:
+                    item = items[ident] = known[ident]
+                    if shown.get(ident) != fields:
+                        self.update_cells(item, shown.get(ident), fields)
+                continue
+            index = self.indexOfTopLevelItem(known[top])
+            self.takeTopLevelItem(index)
+            for parent, ident, kind, key, fields in plan[start:end]:  # (made outside the tree, then put in at once)
+                item = items[ident] = self.new_item(ident, kind, key=key, **fields)
+                if parent is not None:
+                    items[parent].addChild(item)
+            self.insertTopLevelItem(index, items[top])
+            built.extend(ident for _, ident, _, _, _ in plan[start:end])
+        for parent, ident, kind, _, _ in plan:
+            if kind == "host" or items[ident].childCount():
+                items[ident].setExpanded(expanded(ident, items[ident]))
+        fresh = set(built)
+        groups = [(items[ident], ident) for _, ident, kind, _, _ in plan
+                  if ident in fresh and (kind == "host" or items[ident].childCount())]
+        self.selectionModel().setCurrentIndex(QModelIndex(), QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.structure, self.items_by_id = structure, items
+        self.plan = {ident: fields for _, ident, _, _, fields in plan}
+        return groups
+
+    def update_cells(self, item, before, fields):
+        """ITEM, shown as BEFORE (fill's fields), as FIELDS say: when only some cells changed (a start's memory share,
+        its state, "seen 12 s ago" - what the polls mostly find), those cells alone; else the whole row (set_cells):
+        a row's twelve cells were set again for one that changed (performance round 0.2.92, app pages)."""
+        cells, old = fields.get("cells") or [], (before or {}).get("cells") or []
+        if not isinstance(before, dict) or len(cells) != len(old) or \
+                any(before.get(name) != value for name, value in fields.items() if name not in ("cells", "sort")) or \
+                any(name not in fields for name in before):
+            self.set_cells(item, **fields)
+            return
+        sort, was = fields.get("sort") or [], before.get("sort") or []
+        changed = {column for column in range(len(cells)) if cells[column] != old[column] or
+                   (sort[column] if column < len(sort) else None) != (was[column] if column < len(was) else None)}
+        if changed:
+            self.set_cells(item, **fields, columns=changed)
 
     def same_rows(self, plan):
         """True when the tree shows PLAN's rows (ids, parents, order) in the colours of the theme in use."""
@@ -531,6 +625,24 @@ class StartTree(QTreeWidget):
         """(Every row goes: fill() builds them again.)"""
         self.plan = self.items_by_id = None
         super().clear()
+
+
+def _tops(structure):
+    """[(top row id, first, end)] of STRUCTURE (fill's [(parent, id, kind, key)], parents first): each top row with the
+    rows below it, which follow it there; None when they do not (or an id is there twice). A row whose parent is not
+    there before it is a top row, as fill() makes it."""
+    found, top_of = [], {}
+    for number, (parent, ident, _, _) in enumerate(structure):
+        if ident in top_of:
+            return None
+        top = top_of[ident] = top_of[parent] if parent in top_of else ident
+        if top == ident:
+            if found:
+                found[-1][2] = number
+            found.append([ident, number, len(structure)])
+        elif top != found[-1][0]:
+            return None
+    return [tuple(entry) for entry in found]
 
 
 def _look():

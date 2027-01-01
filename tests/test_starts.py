@@ -244,11 +244,14 @@ def test_a_running_session_without_its_terminal_says_so(tmp_path, monkeypatch):
     assert sessions.terminal_state("stuck", {**data, "mode": "foreground"}) == ("ready", "")
 
 
-def test_stop_all_stops_every_start_one_after_another(monkeypatch, capsys):
+def test_stop_all_stops_every_start_side_by_side(monkeypatch, capsys):
     """`sandbox-ai stop --all` (user wish, live use 2026-11-14): every running, paused or orphaned start of this user
     on this host - sessions, runs, tasks; not the MCP servers - each as `stop NAME` stops it, asked first with the
-    list unless --yes, refused inside a sandbox; a summary, and exit status 1 when one did not stop. Fakes only: no
+    list unless --yes, refused inside a sandbox; a summary, and exit status 1 when one did not stop. The stops run
+    side by side (0.2.92, the user: "why always wait?"), what each says in the order of the list. Fakes only: no
     start, no Podman, no tmux is touched."""
+    import threading
+    together = threading.Barrier(3, timeout=10)  # (one after the other: never three at once - it breaks)
     listed = [{"name": "web", "kind": "session", "state": "running"},
               {"name": "held", "kind": "session", "state": "paused"},
               {"name": "claude-1a2b", "kind": "run", "state": "running"},
@@ -261,13 +264,19 @@ def test_stop_all_stops_every_start_one_after_another(monkeypatch, capsys):
         assert command == "stop"
         if name == "lost":
             raise ValueError("its pod could not be stopped")
+        if together is not None:
+            together.wait()
+        out(f"{name} ended")
         stopped.append((name, wait))
     monkeypatch.setattr(st, "entries", lambda *a, **k: listed)
     monkeypatch.setattr(st, "act", act)
     lines = []
     assert st.stop_all(lines.append, wait=5, yes=True, inside=False) == 1, "one did not stop"
-    assert stopped == [("web", 5), ("held", 5), ("claude-1a2b", 5)], "one after another; not the MCP server"
-    assert lines[-1] == "stopped 3 of 4; not stopped: lost"
+    assert sorted(stopped) == [("claude-1a2b", 5), ("held", 5), ("web", 5)], "side by side; not the MCP server"
+    assert lines == ["stopping web (1/4)", "web ended", "stopping held (2/4)", "held ended",
+                     "stopping claude-1a2b (3/4)", "claude-1a2b ended", "stopping lost (4/4)",
+                     "stopped 3 of 4; not stopped: lost"], "in the order of the list"
+    together = None
     assert "sandbox-ai stop: lost: its pod could not be stopped" in capsys.readouterr().err
     # Asked first with the list; no answer yes: nothing stops.
     stopped.clear()

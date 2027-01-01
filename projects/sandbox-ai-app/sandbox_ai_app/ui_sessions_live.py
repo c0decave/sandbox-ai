@@ -6,7 +6,8 @@ import re
 from PySide6.QtWidgets import QDialog, QInputDialog
 
 from . import (
-    applog, backend, board_follow, canary_pause, device_picker as DP, drafts, host_shell, live_fixes, stop_keep, widgets,
+    applog, backend, board_follow, canary_pause, device_picker as DP, drafts, host_shell, live_fixes, row_work,
+    stop_keep, widgets,
 )
 from .reviews import home_review, restorable_paths, REVIEW_PATHS, review_refusal
 from .host_choice import on_host
@@ -1038,6 +1039,7 @@ class SessionLiveMixin:
             return
         memory, cpus, pids = dialog.values()
         swap = getattr(dialog, "swap_value", lambda: "")()
+        keep = getattr(dialog, "keep_value", lambda: False)()  # (its later starts too: limits --keep)
         title = tr("Limits of {run} on {host}", run=printable(run), host=printable(host)) if host != "local" else \
             tr("Limits")
         if not (memory or cpus or pids or swap):
@@ -1053,13 +1055,16 @@ class SessionLiveMixin:
         changes = ", ".join(tr("{limit}: no limit", limit=labels[key]) if str(values[key]).strip().lower() == "none"
                             else tr("{limit}: {value}", limit=labels[key], value=printable(values[key]))
                             for key in raised)
-        text = tr("Let {run} use more of its host until it ends: {changes}?", run=printable(run), changes=changes)
+        text = tr("Let {run} use more of its host, also at its later starts: {changes}?", run=printable(run),
+                  changes=changes) if keep else \
+            tr("Let {run} use more of its host until it ends: {changes}?", run=printable(run), changes=changes)
         if known is None:
             text += " " + tr("The limits it has now are not known: this may be more than now.")
         if not ask_first(self, "limits-raise", title, text, tr("Raise"), detail={"current": known, "values": values}):
             return
         def change():  # (--swap only when given: a host's sandbox-ai before 0.2.91 has none)
             return self.sai.set_limits(run, memory, cpus, pids, **({"swap": swap} if swap else {}),
+                                       **({"keep": True} if keep else {}),
                                        **({} if host == "local" else {"host": host}))
         background(change, owner=self, work=True, source=self.run_buttons, timeout=150,
                    done=lambda result, error: self.reported(title, result, error))
@@ -1389,7 +1394,7 @@ class SessionLiveMixin:
                 self.resume_checked(instance, lambda: stop_keep.again_before(
                     self, self.sai, instance.host, instance.name,
                     lambda words: self.remote_action(instance, "resume", again=words), restart=False,
-                    source=[self.stop_button, *self.session_buttons.values()], runner=background, kept=True))
+                    runner=row_work.runner(self, [instance], run=background), kept=True))
                 return
             self.remote_action(instance, action)
             return
@@ -1397,10 +1402,10 @@ class SessionLiveMixin:
                 backend.valid_run(instance.name):
             # A run without a kept start: sandbox-ai pause/resume NAME (starts.act), as for another host's.
             title = tr(ACTION_TITLES.get(action, action))
-            background(self.sai.call, action, instance.name, owner=self, work=True,
-                       source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                       done=lambda result, error: self.canary_refused(instance, action, result, error)
-                       or self.command_done(title, result, error))
+            row_work.start(self, [instance], action, self.sai.call, action, instance.name, timeout=150,
+                           runner=background,
+                           done=lambda result, error: self.canary_refused(instance, action, result, error)
+                           or self.command_done(title, result, error))
             return
         if instance is None or instance.kind != "session":
             applog.log("INFO", "sandboxes", f"{action}: not done - "
@@ -1426,9 +1431,9 @@ class SessionLiveMixin:
         from .ui_sessions_actions import ask_artex_data, has_artex
         title = tr(ACTION_TITLES.get(action, action))
         if action == "delete" and instance.state == "damaged":  # (its session.json cannot be read: dead-end round R12)
-            background(self.sai.call, "delete", name, "--damaged", "--yes", owner=self, work=True,
-                       source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                       done=lambda result, error: self.command_done(title, result, error))
+            row_work.start(self, [instance], "delete", self.sai.call, "delete", name, "--damaged", "--yes",
+                           timeout=150, runner=background,
+                           done=lambda result, error: self.command_done(title, result, error))
             return
         artex = ask_artex_data(self, [printable(name)]) if action == "delete" and has_artex(instance) else []
 
@@ -1436,17 +1441,17 @@ class SessionLiveMixin:
             if action == "resume" and instance.state in ("stopped", "orphaned") and self.secrets_first(
                     LOCAL, name, lambda: go(again)):
                 return  # (the secrets its saved options name that are not kept here: asked about first)
-            background(self.sai.call, "session", action, *again, name,
-                       *(["--yes", *artex] if action == "delete" else []),
-                       owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                       done=lambda result, error: self.canary_refused(instance, action, result, error)
-                       or self.command_done(title, result, error))
+            # (its row held, not the page: another start's command runs beside it - row_work)
+            row_work.start(self, [instance], action, self.sai.call, "session", action, *again, name,
+                           *(["--yes", *artex] if action == "delete" else []), timeout=150, runner=background,
+                           done=lambda result, error: self.canary_refused(instance, action, result, error)
+                           or self.command_done(title, result, error))
         if action == "resume" and instance.state in ("stopped", "orphaned"):
             # (no terminal to ask on: what the last run released for the run is asked about here - as Resume of
             # several does - and the answer goes to the command)
             self.resume_checked(instance, lambda: stop_keep.again_before(
                 self, self.sai, LOCAL, instance.name, go, restart=False,
-                source=[self.stop_button, *self.session_buttons.values()], runner=background, kept=True))
+                runner=row_work.runner(self, [instance], run=background), kept=True))
             return
         go()
 
@@ -1620,16 +1625,16 @@ class SessionLiveMixin:
                     self.refresh_remote([host])
             words = backend.resume_args(name, restart, workspaces, mounts, mcp, options, dropped, again) \
                 if again else args
-            background(lambda: self.sai.host_run(host, *words, timeout=300), owner=self, work=True,
-                       source=[self.stop_button, *self.session_buttons.values(), self.resume_with_button],
-                       timeout=330, done=done)
+            row_work.start(self, [instance], "restart" if restart else "resume",
+                           lambda: self.sai.host_run(host, *words, timeout=300), timeout=330, runner=background,
+                           done=done,
+                           what=f"sandbox-ai {' '.join(words[:1])} {name}" + (f" on {host}" if host != LOCAL else ""))
 
         def ask_again_then_go():
             # (a start in the background has no terminal to ask on: what its run released for the run - the last
             # run's of a stopped session, the running one's before a restart - is asked about here)
             stop_keep.again_before(self, self.sai, host, name, go, restart=bool(restart),
-                                   source=[self.stop_button, *self.session_buttons.values(), self.resume_with_button],
-                                   runner=background, kept=True)
+                                   runner=row_work.runner(self, [instance], run=background), kept=True)
         if instance.state == "stopped":
             self.resume_checked(instance, ask_again_then_go, words=args)
             return
@@ -1721,9 +1726,9 @@ class SessionLiveMixin:
         def planned():
             fix_step.before(self, self.sai, [(host, lambda: self.sai.resume_fix_plan(host, name, words))], go,
                             tr("the resume of {name}", name=printable(name)))
-        background(self.sai.review_home, name, host, owner=self,
-                   source=[self.stop_button, *self.session_buttons.values()], timeout=150,
-                   done=lambda result, error: self.home_reviewed(host, name, result, error, planned))
+        row_work.start(self, [instance], "read", self.sai.review_home, name, host, timeout=150, work=False,
+                       runner=background,
+                       done=lambda result, error: self.home_reviewed(host, name, result, error, planned))
 
     def home_reviewed(self, host, name, result, error, go):
         self.update_buttons()

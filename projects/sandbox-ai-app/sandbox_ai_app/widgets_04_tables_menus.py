@@ -484,6 +484,58 @@ def run_each(function, items, *, done, owner=None, source=None, timeout=None, wo
                           result if error is None else [(i, None, error) for i in items]))
 
 
+PARALLEL = 4  # run_parallel: at most this many at once (each a sandbox-ai command, maybe over SSH)
+
+
+def run_parallel(function, items, *, done, owner=None, limit=PARALLEL, timeout=None, work=True, started=None,
+                 ended=None, runner=None):
+    """FUNCTION(ITEM) for each of ITEMS side by side, at most LIMIT at once, each in a background() call of its own
+    (TIMEOUT each) - for what acts on different things (the stops of several starts: 0.2.92, the user 2026-12-31: "why
+    always wait?"); run_each for what must go one after the other. STARTED(item) when one begins, ENDED(item, result,
+    error) when it ends (GUI thread); DONE([(item, result, error), ...]) once all ended, in the order of ITEMS - an
+    exception of one is its error, the others go on. RUNNER: background() by default (a page's own: ui_hooks).
+    Returns the number begun at once."""
+    items = list(items)
+    from . import again
+    if not items:
+        done([])
+        return 0
+    outcomes, waiting, left = [None] * len(items), list(range(len(items))), [len(items)]
+
+    def handled():
+        bad = [item for item, result, error in outcomes if error is not None and not isinstance(error, TimeoutError)
+               or isinstance(result, tuple) and len(result) == 3 and result[0] != 0]
+        retry = (lambda: run_parallel(function, bad, done=done, owner=owner, limit=limit, timeout=timeout, work=work,
+                                      started=started, ended=ended, runner=runner)) if bad else again.current()
+        with again.acting(retry):
+            done(outcomes)
+
+    def begin():
+        index = waiting.pop(0)
+        item = items[index]
+
+        def finished(result, error):
+            outcomes[index] = (item, result, error)
+            left[0] -= 1
+            try:
+                if ended is not None:
+                    ended(item, result, error)
+            finally:  # (the next one begins, and DONE comes, whatever ENDED did)
+                if waiting:
+                    begin()
+                elif not left[0]:
+                    handled()
+        if started is not None:
+            started(item)
+        (runner or background)(function, item, owner=owner, work=work, timeout=timeout, done=finished,
+                   what=f"{describe(function)} for {applog.argv_text([str(item)], 120)} (one of {len(items)}, side "
+                        "by side)")
+    first = min(max(1, limit), len(items))
+    for _ in range(first):
+        begin()
+    return first
+
+
 def failed(outcomes):
     """(item, why) of each of run_each's OUTCOMES that failed: an exception, or a (status, out, err) result with a
     status other than 0, or a result of False."""

@@ -1326,7 +1326,9 @@ class ProxyServerExchange:
                     framing = request_framing(headers, line)
                     head = self.continued(client, head, headers)
                     parts = stream.body(framing, request=True)
-                parts = canary_request(self, head, parts, headers, entry, record, origin)
+                # (a gzip or deflate body: unpacked once, by the canary search, for the secret guard too)
+                unpack = secret_follow(self, headers, proven, claim) if self.secret_guard is not None else None
+                parts = canary_request(self, head, parts, headers, entry, record, origin, unpack)
                 if not tunnel:
                     # The pentest profile's rate limit and window (a request over the rate waits), before it is read.
                     port_ = int(str(record.get("destination", "")).rsplit(":", 1)[-1] or 0)
@@ -1644,7 +1646,7 @@ class ProxyServerExchange:
                 if self.secret_guard is not None:
                     # The secret guard: the request as the agent sent it, searched before or while it goes out.
                     parts = secret_request(self, current, target, headers, parts, entry, record, proven, method,
-                                           authority, path, claim)
+                                           authority, path, claim, unpack)
                 ws_guarded = websocket and bool(canary_matchers(self)[0] or current.get("secret") is not None)
                 if ws_guarded and not self.everything(origin):  # (--pentest-all: the offer goes on, the frames unread)
                     # (its frames are searched as they pass - WebSocketGuard - uncompressed: the offer is taken off)
@@ -1660,7 +1662,7 @@ class ProxyServerExchange:
                     sent += len(raw)
                     sent_framing.add(raw, data)
                 traffic = current.get("traffic")
-                forwarded = Capture(CHANGES_BODY_LIMIT)
+                forwarded = SentBody()  # (the pieces as they go on, kept as they are: SentBody.changes)
                 for raw, payload in parts:
                     send_all(upstream, raw)
                     sent += len(raw)

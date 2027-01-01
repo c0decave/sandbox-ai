@@ -1343,8 +1343,10 @@ class Watch:
 
 
 # The safeguards' kinds that are a limit reached, as the phone channels (sandbox-ai notify) take them; a canary's
-# alarm is sent by the canary itself.
-LIMIT_KINDS = {"memory", "oom", "resources", "supervisor-memory", "usage-limit"}
+# alarm is sent by the canary itself. A resource warning ("resources": memory near the limit at 90 %, the CPU limit
+# holding a run back, working at 80 % of a limit, ...) never goes there: the phone gets only the 95 % ones, sent by
+# the monitor itself once per episode (user 2026-12-31).
+LIMIT_KINDS = {"memory", "oom", "supervisor-memory", "usage-limit"}
 
 
 def phone_event(notification):
@@ -1353,8 +1355,8 @@ def phone_event(notification):
     if kind == "canary":
         return None
     entry = notification.get("entry") if isinstance(notification.get("entry"), dict) else {}
-    if kind == "resources" and str(entry.get("target") or "").startswith("load-"):
-        return None  # (working at 80 % of a limit: the app, the web, the desktop; the phone only at 95 %, on its own)
+    if kind == "resources":
+        return None  # (a resource warning: the app, the web, the desktop; the phone only at 95 %, on its own)
     event = "limits" if kind in LIMIT_KINDS else "safeguards"
     count = notification.get("count") if isinstance(notification.get("count"), int) else 1
     if kind == "summary":

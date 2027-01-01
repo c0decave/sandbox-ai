@@ -14,6 +14,37 @@ def read_or_empty(path):
 # Called with (args, exit status) after each SandboxAI.call (in the thread that ran it): what follows a command of
 # the app whatever started it (image_changes: a build ended, the pages that show images read again).
 COMMAND_ENDED = []
+LOOK = threading.local()  # .records: the session records of the look of instances() on this thread (session_record)
+
+
+def json_failure_left_out(result):
+    """RESULT ((status, out, err) of a sandbox-ai command) without the shared answer of a failing --json command on
+    standard output ({"ok": false, "error": ..., "status": N}: main.json_failure, 0.2.92) - the app's readers take
+    standard output whatever the status and say standard error's words when it holds no JSON; that answer only
+    repeats them (as sandbox-ai's hosts.json_failure_left_out)."""
+    status, out, err = result
+    text = out if isinstance(out, str) else ""
+    if not status or not text.startswith('{"ok": false, "error": ') or text.count("\n") > 1:
+        return result
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        return result
+    if isinstance(found, dict) and set(found) == {"ok", "error", "status"} and found["ok"] is False and \
+            found["status"] == status and isinstance(found["error"], str):
+        return status, "", err
+    return result
+
+
+REFUSAL_KEYS = frozenset({"ok", "error", "refused", "code", "restart", "resume", "fixes", "canary", "status"})
+
+
+def own_refusal(data):
+    """Whether DATA (the JSON a failing `sandbox-ai ... --json` printed) is its refusal, not an answer: {"ok": false,
+    "error": ...} with nothing but a refusal's keys (launcher.live_refusal's, `images --json` without Podman) - a
+    reader that takes it as the list or the record it asked for read "nothing there" (web-r2's class)."""
+    return isinstance(data, dict) and data.get("ok") is False and isinstance(data.get("error"), str) and \
+        bool(data["error"].strip()) and set(data) <= REFUSAL_KEYS
 
 
 class SandboxAICore:
@@ -227,7 +258,7 @@ class SandboxAICore:
         except Exception:  # noqa: BLE001 - a log line never changes a command's outcome
             pass
         from . import ran  # (the host it ran on travels with what it said: ran.py - whatever shows it fixes it there)
-        result = ran.note(ran.host_of_args(args), result)
+        result = ran.note(ran.host_of_args(args), json_failure_left_out(result))
         if result[0] == 2 and result.ran_on == "local":  # (this machine's launcher does not know it: audit r5 S4)
             result = ran.Result(self.usage_here(args, result), "local")
         if result[0] != 0:  # (a refusal that names what fixes it: kept for whoever shows its words - said_fix.py)
@@ -823,6 +854,7 @@ class SandboxAICore:
         sessions = self.module("sessions")
         servers = self.__dict__["_session_servers"] = {}
         starts = self.__dict__["_session_starts"] = {}
+        records = self.__dict__["_session_records"] = {}  # (each session.json as read here: session_record)
         if not hasattr(sessions, "display") or not hasattr(sessions, "root"):
             return {}
         found, root = {}, sessions.root()
@@ -837,6 +869,7 @@ class SandboxAICore:
             if valid_run(directory.name):
                 found[sessions.display(directory.name, data)] = directory.name
                 if isinstance(data, dict):
+                    records[directory.name] = data
                     servers[directory.name] = mcp_option_names(data.get("options"))
                     options, arguments = data.get("options"), data.get("agent_args", [])
                     if data.get("agent") in self.agents and isinstance(options, list) and isinstance(arguments, list) \
@@ -863,11 +896,24 @@ class SandboxAICore:
         options = data.get("options") if isinstance(data, dict) else None
         return [str(option) for option in options] if isinstance(options, list) else []
 
+    @staticmethod
+    def session_record(sessions, ident):
+        """The session.json of session IDENT as sessions.load gives it (ValueError: damaged): within a look of
+        instances() as session_ids read it in that look (LOOK.records: instances() read every record three times more
+        for its row - 100 sessions, 300 reads every few seconds), else read now."""
+        records = getattr(LOOK, "records", None)
+        data = records.get(ident) if records else None
+        if isinstance(data, dict) and callable(getattr(sessions, "shape_problem", None)):
+            if sessions.shape_problem(data):
+                raise ValueError(f"the record of session {ident} is damaged")
+            return data
+        return sessions.load(ident)
+
     def session_exit(self, ident):
         """The exit status of the last run of session IDENT (its exit.json, sessions.exit_status), or None."""
         sessions = self.module("sessions")
         try:
-            status = sessions.exit_status(ident, sessions.load(ident))
+            status = sessions.exit_status(ident, self.session_record(sessions, ident))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
         return status if isinstance(status, int) and not isinstance(status, bool) else None
@@ -910,9 +956,13 @@ class SandboxAICore:
         if live_offers(refused):
             raise refused
         try:
-            return json.loads(out)
+            data = json.loads(out) if status == 0 else None
         except (ValueError, RecursionError):
-            raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
+            data = None
+        if not isinstance(data, dict):  # (a plain refusal's JSON, exit 1: never the answer - app2 r3, as on a host)
+            text = str(refused) if refused is not None else (err or out).strip()[-500:]
+            raise ValueError(printable_text(text) or f"exit status {status}")
+        return data
 
     def mcp_definitions(self):
         """{name: definition} of the MCP servers this user defined (mcp.json) and the built-in ones."""
@@ -1005,10 +1055,13 @@ class SandboxAICore:
     def doctor(self, backend="podman"):
         return self.module("doctor").checks(backend)
 
-    def listing(self, *command):
-        """[dict] of `sandbox-ai COMMAND --json` (a list of objects), [] when this sandbox-ai cannot say."""
-        status, out, _ = self.call(*command, "--json", timeout=60)
+    def listing(self, *command, strict=False):
+        """[dict] of `sandbox-ai COMMAND --json` (a list of objects), [] when this sandbox-ai cannot say. STRICT: a
+        command that failed is a ValueError in its words, never "none" (its file damaged: app2 r3)."""
+        status, out, err = self.call(*command, "--json", timeout=60)
         if status != 0:
+            if strict:
+                raise ValueError(printable_text(said_fix.ending(err or out, f"exit status {status}"))[:1500])
             return []
         try:
             data = json_part(out)
@@ -1022,11 +1075,11 @@ class SandboxAICore:
 
     def git_logins(self):
         """[{url, user, secret}] of `sandbox-ai git-logins list --json` (secret names, never tokens)."""
-        return [e for e in self.listing("git-logins", "list") if isinstance(e.get("url"), str)]
+        return [e for e in self.listing("git-logins", "list", strict=True) if isinstance(e.get("url"), str)]
 
     def publish_logins(self):
         """[{kind, host, secret}] of `sandbox-ai publish-logins list --json` (secret names, never tokens)."""
-        return [e for e in self.listing("publish-logins", "list") if isinstance(e.get("kind"), str)]
+        return [e for e in self.listing("publish-logins", "list", strict=True) if isinstance(e.get("kind"), str)]
 
     # -- identities (sandbox-ai identities) --
 
@@ -2129,10 +2182,11 @@ class SandboxAICore:
         return self.host_run(host, "workspace", "remove", run, str(value), *(["--force"] if force else []),
                              timeout=120)
 
-    def set_limits(self, run, memory=None, cpus=None, pids=None, host="local", swap=None):
+    def set_limits(self, run, memory=None, cpus=None, pids=None, host="local", swap=None, keep=False):
         """`sandbox-ai limits RUN --memory/--swap/--cpus/--pids` (a value of "none": no limit; --swap 0: no swap) for
-        the rest of the run. A host whose sandbox-ai has no --swap yet (before 0.2.91) is said so, with its update
-        (HostTooOld), not its "unrecognized arguments"."""
+        the rest of the run, with KEEP (--keep) for its later starts too. A host whose sandbox-ai has no --swap yet
+        (before 0.2.91) or no --keep (before 0.2.92) is said so, with its update (HostTooOld), not its "unrecognized
+        arguments"."""
         if not valid_run(run):
             return 2, "", "invalid run"
         argv = []
@@ -2144,10 +2198,11 @@ class SandboxAICore:
         if not argv:
             return 2, "", "nothing to change"
         try:
-            self.require_options(host, ("limits",), ["--swap"] if swap not in (None, "") else [])
+            self.require_options(host, ("limits",), [*(["--swap"] if swap not in (None, "") else []),
+                                                     *(["--keep"] if keep else [])])
         except HostTooOld as exc:
             return 2, "", str(exc)
-        return self.host_run(host, "limits", run, *argv, timeout=120)
+        return self.host_run(host, "limits", run, *argv, *(["--keep"] if keep else []), timeout=120)
 
     def run_for(self, workspace):
         """The name of a running sandbox whose main workspace is WORKSPACE, or None."""
@@ -2195,8 +2250,9 @@ class SandboxAICore:
         IDENT: its id when known (session_ids): its own record is read, not every start's to find it by name."""
         try:
             sessions = self.module("sessions")
-            return bool(sessions.foreground(sessions.load(ident if ident and valid_run(ident) else
-                                                          sessions.resolve(name))))
+            if ident and valid_run(ident):
+                return bool(sessions.foreground(self.session_record(sessions, ident)))
+            return bool(sessions.foreground(sessions.load(sessions.resolve(name))))
         except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai, or a damaged start: as before
             applog.swallowed("backend", "SandboxAI.foreground_start: an older sandbox-ai, or a damaged start: a…", _exc)
             return False
@@ -2208,7 +2264,7 @@ class SandboxAICore:
         (sessions.rows), the MCP servers whose supervisor runs, and launcher processes of this user that
         have not registered (yet: a sandbox being set up, or a sandbox-ai too old to register). Read with
         sandbox-ai's own modules and /proc; nothing is started or signalled."""
-        found, problems = [], []
+        problems = []
         try:
             runs = self.runs()
         except Exception as exc:  # noqa: BLE001 - the page shows what it can, and why
@@ -2227,11 +2283,24 @@ class SandboxAICore:
                 servers.update({instance: mcp.load_state(instance) for instance in running})
         except Exception as exc:  # noqa: BLE001 - e.g. a damaged mcp.json
             servers, problems = {}, problems + [str(exc)]
+        kept = self.__dict__.get("_session_records")
         try:
             ids = self.session_ids()
         except Exception as _exc:  # noqa: BLE001 - keyed by name then (an older sandbox-ai)
             applog.swallowed("backend", "SandboxAI.instances: keyed by name then (an older sandbox-ai)", _exc)
             ids = {}
+        # What session_ids read just now (never an earlier look's), for this look's rows: session_record, on this
+        # thread only.
+        read = self.__dict__.get("_session_records")
+        LOOK.records = read if ids and read is not kept and isinstance(read, dict) else {}
+        try:
+            return self.instances_found(runs, rows, servers, ids, problems, proc)
+        finally:
+            LOOK.records = None
+
+    def instances_found(self, runs, rows, servers, ids, problems, proc):
+        """instances(), once read: the rows of every start, MCP server and launcher (LOOK.records: this look's)."""
+        found = []
         by_session = runs_of_starts(runs, ids)
         sizes = self.storage_sizes()  # (each start's size at the last storage check: the Size column)
         used = set()
@@ -2257,7 +2326,7 @@ class SandboxAICore:
                 if state == "orphaned":  # (whether a resume continues it: its HOME kept - list --json "keep")
                     with contextlib.suppress(Exception):  # (a record that cannot be read: no keep, Resume stays off - never the whole list lost)
                         sessions = self.module("sessions")
-                        record = {**record, "keep": bool(sessions.keeps_home(sessions.load(ident)))}
+                        record = {**record, "keep": bool(sessions.keeps_home(self.session_record(sessions, ident)))}
             if isinstance(sizes.get(ident), dict):
                 record = {**record, "storage": sizes[ident]}
             found.append(Instance("session", f"session:{ident}", name, run=run, session=name, project=workspace,

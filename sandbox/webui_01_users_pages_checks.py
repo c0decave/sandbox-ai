@@ -795,6 +795,7 @@ def decide_names_url_guard(text):
 
 SERVICES_SINCE = (0, 2, 89)  # cap= files= filter= cmd= entrypoint=, pcap, bench, logs --service, service restart|files|get
 SWAP_SINCE = (0, 2, 91)  # --swap at a start, limits --swap
+LIMITS_KEEP_SINCE = (0, 2, 92)  # limits --keep (its later starts too) and --tmp-size
 
 
 def swap_given(args):
@@ -841,6 +842,8 @@ NEWER = (
      lambda a: any("untrusted-certs" in x and x.endswith("=allow-logins") for x in a)
      or (a[:3] == ["defaults", "set", "decide"] and len(a) > 3 and '"allow-logins"' in a[3])),
     (SWAP_SINCE, "a swap limit of its own (--swap at a start, limits --swap)", swap_given),
+    (LIMITS_KEEP_SINCE, "new limits kept for the later starts (limits --keep)",
+     lambda a: a[:1] == ["limits"] and "--keep" in a),
     (UNTRUSTED_CERTS_SINCE, "a server's untrusted or revoked certificate (--upstream-ca, untrusted-certs and revocation "
                             "decisions, net allow --no-inspect during the run)",
      lambda a: any(x.startswith("--upstream-ca") or x.partition("@")[0].partition("=")[0] in ("untrusted-certs", "revocation")

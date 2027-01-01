@@ -36,7 +36,9 @@ def load_of(record):
         argv = entry.get("argv")
         found.append({"resource": entry["resource"], "level": "critical" if entry.get("level") == "critical"
                       else "warning", "percent": percent, "limit": limit,
-                      "argv": [str(word) for word in argv] if isinstance(argv, list) and len(argv) == 4
+                      # (a kept start's ends in --keep: its later starts too, 0.2.92)
+                      "argv": [str(word) for word in argv] if isinstance(argv, list) and (
+                          len(argv) == 4 or len(argv) == 5 and argv[4] == "--keep")
                       and all(isinstance(word, str) for word in argv) else None})
     return found
 
@@ -69,7 +71,7 @@ def suggested(load):
     found = {}
     for entry in load:
         argv = entry.get("argv") or []
-        if len(argv) == 4 and argv[0] == "limits" and argv[2] in OPTIONS and VALUE.fullmatch(argv[3]):
+        if len(argv) in (4, 5) and argv[0] == "limits" and argv[2] in OPTIONS and VALUE.fullmatch(argv[3]):
             found[OPTIONS[argv[2]]] = argv[3]
     return found
 

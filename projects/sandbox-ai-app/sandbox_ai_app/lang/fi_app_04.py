@@ -470,6 +470,7 @@ TEXTS = {
     'Quit': 'Lopeta',
     'USD per M tokens (in / out)': 'USD / milj. tokenia (sisään / ulos)',
     'Or type a numeric {name} of that system.': 'Tai kirjoita kyseisen järjestelmän numeerinen {name}.',
+    'not measured': 'ei mitattu',
     # == app-20 ==
     'Pentest Mode': 'Pentest-tila',
     'Keep the secret {name} (its value typed now)': 'Tallenna salaisuus {name} (arvo syötetään nyt)',
@@ -2977,4 +2978,8 @@ TEXTS = {
     'working at its CPU limit': 'toimii CPU-rajallaan',
     'Raise its {resource} limit to {value} for the rest of the run (you choose the value), or run fewer things at once in it': 'Nosta sen rajaa ({resource}) arvoon {value} ajon loppuun asti (sinä valitset arvon), tai aja siinä vähemmän asioita kerralla',
     '{title} · at its limits: {what}': '{title} · rajoillaan: {what}',
+    'Its next start, restart and resume get these limits too (sandbox-ai limits --keep)': 'Myös sen seuraava käynnistys, uudelleenkäynnistys ja jatkaminen saavat nämä rajat (sandbox-ai limits --keep)',
+    'It has no kept start to keep them in (a task, or started with --no-keep), or its sandbox-ai is older': 'Sillä ei ole säilytettyä käynnistystä, johon ne voisi tallentaa (tehtävä tai käynnistetty valinnalla --no-keep), tai sen sandbox-ai on vanhempi',
+    'Let {run} use more of its host, also at its later starts: {changes}?': 'Annetaanko kohteen {run} käyttää enemmän isännästään, myös myöhemmissä käynnistyksissä: {changes}?',
+    'Raise {option} of {name} to {value} for the rest of its run and its later starts? It may then use more of that host.': 'Nostetaanko kohteen {name} asetus {option} arvoon {value} ajon loppuun ja myöhempiin käynnistyksiin? Se voi silloin käyttää enemmän isännästä.',
 }

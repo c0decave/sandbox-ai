@@ -71,7 +71,8 @@ def test_a_run_at_its_limits_is_warned_listed_phoned_at_95_percent_and_summed_up
             load = {item["resource"]: item for item in entry["load"]}
             assert set(load) == {"memory", "cpu"}, entry["load"]
             assert load["memory"]["level"] == "warning" and load["memory"]["percent"] == 87.5
-            assert load["memory"]["argv"] == ["limits", entry["run"], "--memory", "12g"]
+            # (a kept start - a task kept by default: its later starts get the new limit too, limits --keep)
+            assert load["memory"]["argv"] == ["limits", entry["run"], "--memory", "12g", "--keep"]
             assert load["cpu"]["level"] == "critical" and load["cpu"]["percent"] >= 95
             assert load["cpu"]["argv"][:3] == ["limits", entry["run"], "--cpus"]
             table = host.run("list", env={**env, "NO_COLOR": "1", "COLUMNS": "160"})

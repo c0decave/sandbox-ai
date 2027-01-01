@@ -984,7 +984,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     if hints:
         out(t.style(f"  take back: sandbox-ai net revoke {printable(run) if run else '[RUN]'} --allow-host NAME | "
                     "--allow-domain DOMAIN | --allow-tcp IP:PORT | --allow-tcp NAME:PORT | --allow-udp IP:PORT | "
-                    "--allow IP_OR_CIDR | --dns", "muted"))
+                    "--allow IP_OR_CIDR | --dns" + (" | --allow-host-port PORT" if relayed else ""), "muted"))
 
 
 def show_orphan(record, out=print, as_json=False):

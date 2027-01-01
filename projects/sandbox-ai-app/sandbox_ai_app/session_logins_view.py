@@ -27,11 +27,13 @@ from .name_fields import alive
 from .short_notices import short_notice
 from .widgets import (
     ask_first, background, explanation, fill, flow, inform, list_menu, plain_label, row_key, selected_rows, set_enabled,
-    table,
+    set_notice, table,
 )
 
 LOCAL = "local"
 FINGERPRINT = re.compile(r"[0-9a-f]{8}")
+# session_login.unshadow's note when its running agent still holds the token: the command to type (a button here)
+STILL_HAS = re.compile(r"^its running \S+ still has it: start it again")
 SOURCES = {"store": N_("central login"), "host": N_("this computer's login"), "file": N_("a login file"),
            "none": N_("no login")}
 KINDS = {"subscription": N_("subscription"), "api-key": N_("API key"),
@@ -185,6 +187,8 @@ class SessionLoginsBox(QWidget):
         layout.addWidget(flow(self.details_button, self.import_button, self.use_button, self.give_button,
                               self.unshadow_button, self.refresh_button))
         self.message = plain_label("", role="secondary")
+        self.message.notice_once = True  # (a result's error colour goes with its text: unshadowed)
+        self.kept = None  # (text, level, offer) of an action's result, said again once the list is read after it
         layout.addWidget(self.message)
         list_menu(self.list, lambda: [self.details_button, self.import_button, self.use_button, self.give_button,
                                       *([self.unshadow_button] if shadows_of(self.chosen() or {}) else []),
@@ -206,7 +210,8 @@ class SessionLoginsBox(QWidget):
         """`sandbox-ai login --status --sessions --json` on the host chosen, in the background."""
         self.token += 1
         token, host = self.token, self.host
-        self.message.setText(tr("Reading the sessions' logins…"))
+        if self.kept is None:  # (an action's result stays while the list is read after it)
+            self.message.setText(tr("Reading the sessions' logins…"))
         background(lambda: self.sai.session_logins(host), owner=self, timeout=REFRESH_WAIT,
                    done=lambda result, error: self.read(token, host, result, error))
 
@@ -214,6 +219,7 @@ class SessionLoginsBox(QWidget):
         if not alive(self) or token != self.token or host != self.host:
             return
         if error is not None:
+            self.kept = None
             self.message.setText(tr("Could not read the sessions' logins: {error}", error=printable_text(str(error))[:300]))
             return
         self.rows = [row for row in result.get("sessions") or [] if isinstance(row, dict)]
@@ -239,8 +245,15 @@ class SessionLoginsBox(QWidget):
                 cells[-1][3] = uses_text(row, self.setup_token)
             colours.append("warn" if shadows_of(row) else None if row.get("login") else "muted")
         fill(self.list, cells, colours, keys=[f"{row.get('id')}\t{row.get('name')}" for row in self.rows])
-        self.message.setText(tr("{count} sessions.", count=len(self.rows)) if self.rows else
-                             tr("No running or kept session of an agent whose login sandbox-ai keeps."))
+        kept, self.kept = self.kept, None
+        if kept is not None:  # (what the action that read the list again said: never replaced by the count)
+            text, level, offer = kept
+            set_notice(self.message, text, level)
+            if offer is not None:
+                self.message.offer(*offer)
+        else:
+            self.message.setText(tr("{count} sessions.", count=len(self.rows)) if self.rows else
+                                 tr("No running or kept session of an agent whose login sandbox-ai keeps."))
         self.update_buttons()
 
     # -- the selected row --
@@ -350,11 +363,45 @@ class SessionLoginsBox(QWidget):
         if error is not None:
             self.message.setText(tr("Not taken out: {error}", error=printable_text(str(error))[:300]))
             return
+        name = str(row.get("name") or "")
         notes = [printable(str(note)) for note in (result.get("notes") or []) if isinstance(note, str)]
-        self.message.setText(" ".join([tr("Taken out of the HOME of {name}.", name=printable(str(row.get("name")))),
-                                       *notes]))
+        done = tr("Taken out of the HOME of {name}.", name=printable(name))
+        level, offer = None, None
+        if result.get("restart_needed") and not result.get("restarted"):
+            # Its running agent still holds the token: that first, in the error colour, and its restart offered here
+            # (the notes named `sandbox-ai kits restart-agent NAME` to type - and the list's refresh replaced them all
+            # with "1 sessions." at once: review 0.2.92 app2 r2).
+            why = next((note for note in notes if note.startswith("its agent was not started again")), None)
+            first = tr("Its agent still has the token: it was not started again.")
+            if why:
+                first += " " + why.removeprefix("its agent was not started again").strip()
+            notes = [note for note in notes if note != why and not STILL_HAS.search(note)]
+            lines, level = [first, " ".join([done, *notes])], "error"
+            from .backend import valid_run
+            if valid_run(name):
+                offer = (tr("Start the agent again"), lambda: self.restart_agent(host, name))
+        else:
+            lines = [" ".join([done, *notes])]
+        self.kept = ("\n".join(lines), level, offer) if host == self.host else None
+        set_notice(self.message, "\n".join(lines), level)
+        if offer is not None:
+            self.message.offer(*offer)
         if host == self.host:
             self.refresh()
+
+    def restart_agent(self, host, name):
+        """Start the agent again (after its token was taken out and its restart failed): `kits restart-agent NAME` on
+        HOST, the workspace's changed start files shown and accepted first where it refuses for them; then the list
+        again."""
+        from . import kits_live_view
+        from .session_login_switch import where
+        title = tr("Start the agent again")
+        if not ask_first(self, "agent-restart", title, where(host, tr(
+                "Start the agent of {name} again inside the sandbox now? What it does right now ends, its "
+                "conversation continues.", name=printable(name))), tr("Restart the agent")):
+            return
+        kits_live_view.restart(self, title, lambda accept: self.sai.host_agent_restart(
+            host, name, accept=accept), after=lambda: alive(self) and host == self.host and self.refresh())
 
     def give_to_running(self):
         """Give to a running sandbox…: this session's login for another sandbox of its agent that runs on the host

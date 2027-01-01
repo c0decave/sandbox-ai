@@ -470,6 +470,7 @@ TEXTS = {
     'Quit': 'Zakończ',
     'USD per M tokens (in / out)': 'USD za mln tokenów (wej. / wyj.)',
     'Or type a numeric {name} of that system.': 'Albo wpisz numeryczny {name} tego systemu.',
+    'not measured': 'nie zmierzono',
     # == app-20 ==
     'Pentest Mode': 'Tryb pentestu',
     'Keep the secret {name} (its value typed now)': 'Zapisz sekret {name} (wartość wpisana teraz)',
@@ -2977,4 +2978,8 @@ TEXTS = {
     'working at its CPU limit': 'pracuje na limicie CPU',
     'Raise its {resource} limit to {value} for the rest of the run (you choose the value), or run fewer things at once in it': 'Podnieś jego limit ({resource}) do {value} do końca przebiegu (ty wybierasz wartość) albo uruchamiaj w nim mniej rzeczy naraz',
     '{title} · at its limits: {what}': '{title} · na limitach: {what}',
+    'Its next start, restart and resume get these limits too (sandbox-ai limits --keep)': 'Jego następne uruchomienie, restart i wznowienie też dostaną te limity (sandbox-ai limits --keep)',
+    'It has no kept start to keep them in (a task, or started with --no-keep), or its sandbox-ai is older': 'Nie ma zachowanego uruchomienia, w którym można je zapisać (zadanie lub uruchomione z --no-keep), albo jego sandbox-ai jest starszy',
+    'Let {run} use more of its host, also at its later starts: {changes}?': 'Pozwolić {run} używać więcej hosta, także przy kolejnych uruchomieniach: {changes}?',
+    'Raise {option} of {name} to {value} for the rest of its run and its later starts? It may then use more of that host.': 'Podnieść {option} dla {name} do {value} do końca przebiegu i dla kolejnych uruchomień? Może wtedy używać więcej tego hosta.',
 }

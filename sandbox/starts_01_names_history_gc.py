@@ -37,6 +37,7 @@ HISTORY_LIMIT = 256 << 10  # bytes of one name's history; beyond, the oldest ent
 HISTORY_KEEP = 400         # entries kept when a history is trimmed
 _modules = {}
 _launcher_source = None  # the launcher() of the module that loaded this one (sessions.starts): one launcher for both
+_sources = {}  # {name: function}: where module(NAME) takes it from (the launcher's run: its own sessions.py)
 
 
 def module(name):
@@ -46,6 +47,8 @@ def module(name):
     if name not in _modules:
         if name == "agent_sandbox" and _launcher_source is not None:
             loaded = _launcher_source()
+        elif name in _sources:
+            loaded = _sources[name]()
         else:
             spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_starts", HERE / f"{name}.py")
             loaded = importlib.util.module_from_spec(spec)
@@ -165,8 +168,13 @@ def check_free(name, found=None, own=None):
                     f"the kept start {listed} (stopped; {shown} is its id, the name it was started with"
                 raise ValueError(f"The name {shown} belongs to {which}); continue it with: sandbox-ai resume "
                                  f"{listed}, or remove it: sandbox-ai delete {listed}; or choose another name")
-            raise ValueError(f"The name {shown} is in use ({entry['state']} {entry['kind']}); choose another with "
-                             "--name, or see: sandbox-ai list")
+            # (renamed since, as above: the list shows it under its name now, not under this one - review 092 r3)
+            listed = launcher_printable(str(entry.get("name") or name))
+            whose = "" if listed == shown else \
+                f" by {listed}: {shown} is its run id" if name == entry.get("run") else \
+                f" by {listed}: {shown} is its id, the name it was started with"
+            raise ValueError(f"The name {shown} is in use ({entry['state']} {entry['kind']}){whose}; choose another "
+                             "with --name, or see: sandbox-ai list")
 
 
 def history_dir():
@@ -1625,10 +1633,15 @@ def keep_module():
     return keep
 
 
+STOP_ALL_PARALLEL = 4  # stop --all: at most this many stops at once
+
+
 def stop_all(out=print, wait=None, yes=False, ask=None, inside=None, keep=None):
     """`sandbox-ai stop --all`: every start of this user on this host that runs, is paused or runs on without its
     launcher (orphaned) - sessions, runs and tasks in the foreground; not the MCP servers, which the starts that use
-    them share - stopped one after another, each as `stop NAME` stops it (the same cleanup). Asked first with the list
+    them share - stopped side by side (at most STOP_ALL_PARALLEL at once; what each says in the order of the list),
+    each as `stop NAME` stops it (the same cleanup); what each got during its run is asked about first, one after
+    the other. Asked first with the list
     unless YES (no terminal to ask on: refused without --yes); refused inside a sandbox (INSIDE: liveness's
     inside_sandbox; it would see none of the host's and must not end them). 0 when every one ended, else 1."""
     printable = launcher_printable
@@ -1649,18 +1662,48 @@ def stop_all(out=print, wait=None, yes=False, ask=None, inside=None, keep=None):
             LOG.info("starts", "stop --all: not confirmed; nothing stopped")
             out("nothing stopped")
             return 1
-    failed = []
-    for number, entry in enumerate(targets, 1):
-        shown = printable(entry["name"])
-        out(f"stopping {shown} ({number}/{len(targets)})")
+    # What each got during its run, into its project file: asked first, one after the other (a question on this
+    # terminal each); then the stops side by side (0.2.92: one after the other made you wait for each), at most
+    # STOP_ALL_PARALLEL at once, each one's lines said in the order of the list.
+    # (what each question asks about is said at once, before it: held back with the stops' lines, the question came
+    # without its list - review 092 sessions r1)
+    asked = {}
+    for entry in targets:
+        if entry.get("state") == "orphaned":  # (an orphaned run's supervisor is gone: nothing to read)
+            continue
         try:
-            if entry.get("state") != "orphaned":  # (an orphaned run's supervisor is gone: nothing to read)
-                keep_module().at_stop(entry["name"], decision=keep, out=out)
-            act("stop", entry["name"], out, wait=wait)
+            keep_module().at_stop(entry["name"], decision=keep, out=out)
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
-            failed.append(shown)
-            LOG.warning("starts", f"stop --all: {shown} was not stopped", exc)
-            print(f"sandbox-ai stop: {shown}: {printable(str(exc))}", file=sys.stderr)
+            asked[entry["name"]] = ([], exc)  # (refused: that one is not stopped, said in its place)
+
+    def stop_one(entry):
+        lines, refused = asked.get(entry["name"], ([], None))
+        lines = list(lines)
+        if refused is not None:
+            return lines, refused
+        try:
+            status = act("stop", entry["name"], lines.append, wait=wait)
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            return lines, exc
+        if status not in (None, 0):  # (its stop said it did not end - a launcher still there after --wait: never
+            # "stopped N of N" and exit status 0 while it runs on, review 092 sessions r1)
+            return lines, RuntimeError(f"it did not end (its stop ended with exit status {status})")
+        return lines, None
+    import concurrent.futures
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(STOP_ALL_PARALLEL, len(targets))),
+                                               thread_name_prefix="sandbox-ai-stop-all") as pool:
+        running = [pool.submit(stop_one, entry) for entry in targets]
+        for number, (entry, future) in enumerate(zip(targets, running), 1):
+            shown = printable(entry["name"])
+            out(f"stopping {shown} ({number}/{len(targets)})")
+            lines, exc = future.result()
+            for line in lines:
+                out(line)
+            if exc is not None:
+                failed.append(shown)
+                LOG.warning("starts", f"stop --all: {shown} was not stopped", exc)
+                print(f"sandbox-ai stop: {shown}: {printable(str(exc))}", file=sys.stderr)
     LOG.log("WARNING" if failed else "INFO", "starts", f"stop --all: stopped {len(targets) - len(failed)} of "
                                                      f"{len(targets)}" + (f"; not stopped: {', '.join(failed)}"
                                                                           if failed else ""))
@@ -1925,7 +1968,7 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
             continue
         if not dry_run:
             try:
-                sessions.delete(entry["id"], yes=True, artex_data="keep")
+                sessions.delete(entry["id"], yes=True, artex_data="keep", stopped_only=True)
             except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
                 result["skipped"].append({"name": entry["name"], "reason": str(exc)})
                 continue
@@ -2173,7 +2216,7 @@ def apply_default_expiry(found, result, dry_run=False, when=None, shown=True):
             continue
         if not dry_run:
             try:
-                module("sessions").delete(entry["id"], yes=True, artex_data="keep")
+                module("sessions").delete(entry["id"], yes=True, artex_data="keep", stopped_only=True)
             except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
                 result.setdefault("skipped", []).append({"name": entry["name"], "reason": str(exc)})
                 continue
@@ -2501,7 +2544,7 @@ def prune_projects(found, keep, min_age_days=KEEP_MIN_AGE_DAYS, dry_run=False, s
             item["bytes"] = scan.size(sessions.session_dir(entry["id"]))
         if not dry_run:
             try:
-                sessions.delete(entry["id"], yes=True, artex_data="keep")
+                sessions.delete(entry["id"], yes=True, artex_data="keep", stopped_only=True)
             except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
                 if skipped is not None:
                     skipped.append({"name": entry["name"], "reason": str(exc)})

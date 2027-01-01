@@ -163,7 +163,11 @@ def test_exit_status_and_errors_are_the_scripts(isolated, tmp_path):
                             text=True, env=isolated, timeout=120)
     direct = subprocess.run([sys.executable, "-I", str(MAIN.parent / "logs.py"), str(missing), "--json"],
                             capture_output=True, text=True, env=isolated, timeout=120)
-    assert (result.returncode, result.stdout, result.stderr) == (direct.returncode, direct.stdout, direct.stderr)
+    assert (result.returncode, result.stderr) == (direct.returncode, direct.stderr)
+    # (the dispatcher adds the failing --json command's answer on stdout, the script alone prints none - review 0.2.92
+    # cli r1)
+    assert direct.stdout == "" and json.loads(result.stdout) == {"ok": False, "status": result.returncode,
+                                                                  "error": direct.stderr.strip().split(": ", 1)[-1]}
     assert result.returncode != 0 and result.stderr
     usage = subprocess.run([sys.executable, "-I", str(MAIN), "ps", "--help"], capture_output=True, text=True,
                            env=isolated, timeout=120)

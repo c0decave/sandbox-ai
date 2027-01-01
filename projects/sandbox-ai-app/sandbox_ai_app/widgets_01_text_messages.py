@@ -79,12 +79,30 @@ def ago(seconds):
 
 
 LOCAL_TIME_LIMIT = 64  # characters of a "time" that is none (local_time)
+# local_time's answers, kept: the Sessions page turns the same start and end times into its rows at every look (3000
+# a look with 1500 starts: 20 ms of the GUI thread each time). Keyed by everything the words depend on - the text,
+# the seconds, the language, the time zone (as time.tzset() last set it: what localtime() uses) -; at most
+# LOCAL_TIMES_KEPT (then begun anew). Performance round 0.2.92.
+_local_times, LOCAL_TIMES_KEPT = {}, 4096
 
 
 def local_time(text, seconds=False):
     """A time as sandbox-ai writes it (UTC, 2026-11-03T10:00:00Z) in local time, or the text itself - for the screen
     (printable) and cut (LOCAL_TIME_LIMIT): review 2026-12-02 r3-10, a value no time that a session's record - which
     its agent can write - made as long as it liked, with control characters."""
+    if type(text) is not str or len(text) > LOCAL_TIME_LIMIT:
+        return _local_time(text, seconds)
+    key = (text, bool(seconds), i18n.language(), time.tzname, time.timezone, time.altzone, time.daylight)
+    found = _local_times.get(key)
+    if found is None:
+        found = _local_time(text, seconds)
+        if len(_local_times) >= LOCAL_TIMES_KEPT:
+            _local_times.clear()
+        _local_times[key] = found
+    return found
+
+
+def _local_time(text, seconds):
     from .backend import parse_time
     moment = parse_time(text)
     if moment is None:
@@ -157,8 +175,19 @@ class NoticeLabel(QLabel):
     it can take, a click on the label does it. UPDATE_THEN: what runs after the fix (None: the page's read again -
     page_read -, else it is said as done)."""
     update_then = None
+    # NOTICE_ONCE: a colour set_notice gave holds for that text only - the next plain setText is in the label's own
+    # colour again (a status line many actions write to: the file manager's, the sessions' logins)
+    notice_once = False
+
+    def plain_again(self):
+        if self.notice_once and not getattr(self, "_noticed", False) and \
+                self.property("role") in NOTICE_ROLES.values():
+            self.setProperty("role", self.property("plain_role") or None)
+            self.style().unpolish(self)
+            self.style().polish(self)
 
     def setText(self, text):  # noqa: N802
+        self.plain_again()
         self.note_host(str(text))
         text = self.without_canary(self.without_block(str(text)))
         super().setText(text)
@@ -484,6 +513,7 @@ class LoggedLabel(NoticeLabel):
 
     def setText(self, text):  # noqa: N802
         text = str(text)
+        self.plain_again()
         if text and text != self.text() and not getattr(self, "_noticed", False):
             role = self.property("role") or ""
             # ("Reading…", "Asking box…": progress at DEBUG - it alternates with the outcome at every refresh)

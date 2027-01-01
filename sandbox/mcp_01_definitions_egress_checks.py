@@ -1,4 +1,4 @@
-# Part 1 of 5 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
+# Part 1 of 6 of sandbox/mcp.py: not a module. mcp.py runs it in its own namespace (run_part), after the part before
 # it and before the part after it, so that the names are the ones of mcp.py.
 def launcher():
     global _launcher
@@ -21,6 +21,40 @@ def shown_text(text):
                    else f"\\u{ord(c):04x}" for c in str(text))
 
 
+# What a listing reads for every server - the catalog's pins and recommended limits as last read here, your defaults'
+# egress settings, the folder of the servers' states - read once while it runs (server_list: 80 servers read the 30 KB
+# catalog file 270 times and listed the state folder 400 times; performance 0.2.92). Outside one, read when asked.
+_LISTING = threading.local()
+
+
+@contextlib.contextmanager
+def listing_reads():
+    """While this runs (on this thread), read_once reads each thing once."""
+    outer = getattr(_LISTING, "memo", None)
+    if outer is None:
+        _LISTING.memo = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _LISTING.memo = None
+
+
+def read_once(key, read):
+    """READ() - once per KEY while a listing runs (listing_reads), else each time. What READ raises is not kept."""
+    memo = getattr(_LISTING, "memo", None)
+    if memo is None:
+        return read()
+    if key not in memo:
+        memo[key] = read()
+    return memo[key]
+
+
+def json_read_once(path):
+    """json.loads of the file PATH (read_once)."""
+    return read_once(("json", str(path)), lambda: json.loads(Path(path).read_text()))
+
+
 def forbidden():
     # Server sandboxes never get credentials, sessions, tmux or nested MCP.
     return launcher().CONFIG_FORBIDDEN + ("--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service",
@@ -40,7 +74,8 @@ def validated(servers, source):
         raise ValueError(f"{source}: MCP servers must be an object of NAME: definition")
     result = {}
     for name, definition in servers.items():
-        if not re.fullmatch(launcher().MCP_NAME, name):
+        # (MCP_NAME_PATTERN: the launcher's MCP_NAME, a test keeps both the same - a listing loads no launcher for it)
+        if not re.fullmatch(MCP_NAME_PATTERN, name):
             raise ValueError(f"{source}: invalid MCP server name {name!r}")
         if isinstance(definition, dict) and image_kind(definition):
             if "service_link" in definition:  # (a start's own, for its run: never a definition's)
@@ -264,6 +299,50 @@ def machine_module():
     return _machine
 
 
+# A definition's hosts and released targets checked as vpn_runtime.py checks them (egress_host, egress_endpoint,
+# egress_network - the same code, a test keeps them the same): reading the definitions (every `mcp list`, which the app
+# asks every few seconds, `mcp show`) loads no vpn_runtime.py and its ssl and http.client for it (performance 0.2.92).
+DEFINITION_HOST = LazyRegex(r"(?=.{1,253}:)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                            r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+:[0-9]{1,5}")
+DEFINITION_ENDPOINT = LazyRegex(r"\[([0-9A-Fa-f:.]+)\]:([0-9]{1,5})|([0-9.]+):([0-9]{1,5})")
+DEFINITION_MAPPED = "::ffff:0:0/96"
+
+
+def definition_host(value):
+    """vpn_runtime.egress_host: (name, port) of a host "NAME:PORT"; ValueError otherwise."""
+    text = str(value)
+    if not DEFINITION_HOST.fullmatch(text):
+        raise ValueError(f"{text[:80]!r} is not a host of the form NAME:PORT (api.example.com:443)")
+    name, _, port = text.rpartition(":")
+    if not 0 < int(port) < 65536:
+        raise ValueError(f"{text}: the port must lie between 1 and 65535")
+    return name.lower(), int(port)
+
+
+def definition_endpoint(value):
+    """vpn_runtime.egress_endpoint: (address, port) of "ADDRESS:PORT", "[IPV6]:PORT" or a pair; ValueError otherwise."""
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        address, port = value
+    else:
+        text = str(value)
+        match = DEFINITION_ENDPOINT.fullmatch(text)
+        if not match:
+            raise ValueError(f"{text[:80]!r}: give ADDRESS:PORT ([ADDRESS]:PORT for IPv6), e.g. 192.168.1.20:8080")
+        address, port = (match[1], match[2]) if match[1] else (match[3], match[4])
+    ip = ipaddress.ip_address(str(address))
+    if isinstance(port, bool) or not 0 < int(port) < 65536:
+        raise ValueError(f"{value}: the port must lie between 1 and 65535")
+    return str(ip), int(port)
+
+
+def definition_network(value):
+    """vpn_runtime.egress_network: the network VALUE names, an IPv4-mapped one as its IPv4 network."""
+    net = ipaddress.ip_network(str(value), strict=False)
+    if net.version == 6 and net.subnet_of(ipaddress.ip_network(DEFINITION_MAPPED)):
+        net = ipaddress.ip_network((int(net.network_address) & 0xFFFFFFFF, net.prefixlen - 96))
+    return net
+
+
 def checked_hosts(hosts, where):
     """HOSTS (a catalog entry's ["NAME:PORT"]) as an allowlist server keeps them; ValueError otherwise."""
     if not isinstance(hosts, list) or not hosts or len(hosts) > HOSTS_LIMIT:
@@ -273,7 +352,7 @@ def checked_hosts(hosts, where):
         if not isinstance(host, str):
             raise ValueError(f"{where}: hosts: each is NAME:PORT")
         try:
-            egress_module().runtime().egress_host(host)
+            definition_host(host)
         except ValueError as exc:
             raise ValueError(f"{where}: hosts: {exc}") from None
     return list(hosts)
@@ -285,14 +364,13 @@ def checked_allowed(key, values, where):
     if not isinstance(values, list) or len(values) > EGRESS_LIST_LIMIT or \
             not all(isinstance(value, str) for value in values):
         raise ValueError(f"{where}: {key} must be a list of at most {EGRESS_LIST_LIMIT} values")
-    rt = egress_module().runtime()
     for value in values:
         try:
             if key == "allow_tcp":  # (a metadata service too, in any notation: said with a warning - metadata_said)
-                rt.egress_endpoint(value)
+                definition_endpoint(value)
             elif key == "allow_hosts":
-                rt.egress_host(value)
-            elif rt.egress_network(value).prefixlen == 0:  # (::ffff:0:0/96 is every IPv4 address)
+                definition_host(value)
+            elif definition_network(value).prefixlen == 0:  # (::ffff:0:0/96 is every IPv4 address)
                 raise ValueError(f"{value} is every address: give --network lan instead")
         except ValueError as exc:
             raise ValueError(f"{where}: {key}: {exc}") from None
@@ -396,10 +474,12 @@ def network_label(definition):
 
 def egress_settings():
     """Your defaults' mcp_egress_default and mcp_tls_check as mcp_egress.settings reads them now."""
-    try:
-        return egress_module().settings()
-    except Exception:  # noqa: BLE001 - not read: sandbox-ai's own defaults
-        return {"egress": "session", "tls_check": False}
+    def read():
+        try:
+            return egress_module().settings()
+        except Exception:  # noqa: BLE001 - not read: sandbox-ai's own defaults
+            return {"egress": "session", "tls_check": False}
+    return read_once("egress-settings", read)
 
 
 def egress_goes_to_internet(definition):
@@ -997,6 +1077,8 @@ def instance_for(name, definition, limits, mounts=None, env=None):
     --mcp-env; None: none): NAME itself where they are its own (shared by every such start), else NAME.HASH, one per
     set of limits, folders and variables."""
     import hashlib
+    if is_endpoint(definition):  # (no container of it runs: limits nothing holds - the start says so, check_mcp_names)
+        limits = None
     mounted = with_mounts(name, definition, mounts) if mounts else definition
     if env:
         # The start's own variables: an instance of its own unless they are what the definition says already.
@@ -1913,9 +1995,11 @@ def instances(name, include_stopped=False):
     """The instances of server NAME with state here (NAME and its NAME.HASH), running ones only unless
     INCLUDE_STOPPED; NAME first."""
     found = [name] if include_stopped or status(name) == "running" else []
-    try:
-        directories = sorted(path.name for path in state_dir(name).parent.iterdir()
-                             if path.name.startswith(name + ".") and path.is_dir() and not path.is_symlink())
+    root = state_dir(name).parent
+    try:  # (the names first, a Path only for this server's: a listing of 80 servers made 40000 of them)
+        directories = sorted(entry for entry in read_once(("folders", str(root)), lambda: os.listdir(root))
+                             if entry.startswith(name + ".") and (root / entry).is_dir()
+                             and not (root / entry).is_symlink())
     except OSError:
         directories = []
     for instance in directories:

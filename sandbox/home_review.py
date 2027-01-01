@@ -343,6 +343,58 @@ def load(directory):
     return data
 
 
+def carried(directory, secret=None):
+    """(the manifest recorded in DIRECTORY, the number of texts left out) for another machine's session (an export,
+    a copy or move with its state, a duplicate: its first resume there compares the HOME with it), or None (none
+    recorded). SECRET(text) -> why it holds a key, else None: such a text is left out (its change is named by its
+    checksum all the same)."""
+    manifest = load(directory)
+    if manifest is None:
+        return None
+    left_out = 0
+    for path, text in list(manifest["texts"].items()):
+        if not isinstance(text, str) or (secret is not None and secret(text)):
+            manifest["texts"].pop(path)
+            left_out += 1
+    return manifest, left_out
+
+
+def without(manifest, left_out):
+    """MANIFEST without the entries of the paths LEFT_OUT and what lies below them (what an export did not take
+    along: no "removed" at the other end for it)."""
+    left_out = {str(path) for path in left_out if path}
+    if not left_out:
+        return manifest
+
+    def gone(path):
+        parts = PurePosixPath(path).parts
+        return any(str(PurePosixPath(*parts[:index])) in left_out for index in range(1, len(parts) + 1))
+    return {**manifest, "files": {path: entry for path, entry in manifest["files"].items() if not gone(path)},
+            "texts": {path: text for path, text in manifest["texts"].items() if not gone(path)}}
+
+
+def imported_mode(entry):
+    """ENTRY (a manifest's) with the mode an import gives it (session_state.import_archive: the owner's bits only -
+    a folder 0o700, a file 0o700 when its owner could run it, else 0o600)."""
+    mode = entry.get("mode") if isinstance(entry, dict) else None
+    if not isinstance(mode, int) or entry.get("type") not in ("dir", "file"):
+        return entry
+    return {**entry, "mode": 0o700 if entry["type"] == "dir" or mode & 0o100 else 0o600}
+
+
+def adopt(source, directory):
+    """The manifest a session brought along (carried) in the folder SOURCE kept as the record of the new session's
+    folder DIRECTORY, when it is one (load: its version, its files); nothing else. Its modes are the ones the import
+    gave the HOME (imported_mode: the import's narrowing named no "mode" change of every folder and file - review
+    092 sessions r3). True when kept."""
+    found = load(source)
+    if found is None:
+        return False
+    found["files"] = {path: imported_mode(entry) for path, entry in found["files"].items()}
+    write_private(Path(directory) / MANIFEST, found)
+    return True
+
+
 def describe(before, after):
     """What happened to one entry: added, removed, changed, mode (only the permissions), type (file to link ...)."""
     if before is None:

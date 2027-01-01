@@ -243,7 +243,9 @@ def settle(s, target, documents, mapped, project, secrets=None, register=True, i
             if plan.get("definition") is not None and same(s, target.definition_of(candidate), plan["definition"]):
                 chosen, identical = candidate, True
                 break
-            if document.get("along") == "own":  # (a server of yours: one of that name there is that user's own)
+            if document.get("along") == "own" and plan.get("exists"):
+                # (a server of yours: one of that name there is that user's own - only where there is one: a name that
+                # would share another server's login there is renamed, review 0.2.92 mcp r2)
                 chosen, theirs = candidate, True
                 break
         if chosen is None:

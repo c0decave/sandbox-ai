@@ -2808,4 +2808,5 @@ TEXTS = {
     '{path} lies in a folder sandboxes can write: an agent there could change what a preset of it starts with. Read presets from it all the same?': '{path} leży w folderze, do którego piaskownice mogą pisać: agent tam mógłby zmienić, z czym startuje szablon z niego. Czytać z niego szablony mimo to?',
     'Read from it': 'Czytaj z niego',
     '{path}  ({count} presets; sandboxes can write it: read as you chose)': '{path}  ({count} szablonów; piaskownice mogą do niego pisać: czytany, jak wybrałeś)',
+    'Not measured: podman stats gives no network figures for this run.': 'Nie zmierzono: podman stats nie podaje danych sieciowych dla tego przebiegu.',
 }

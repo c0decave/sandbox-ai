@@ -15,8 +15,8 @@
   sandbox-ai notify events               what each event is
 
 Events: questions (a sandbox asks), alarms (a canary went off, a run lost its supervisor), safeguards (one refused
-or ended something), limits (memory, CPU or processes at a run's limit), run-ended, run-failed, budget (a run used
-80 % or all of a budget: sandbox-ai spend), update (a newer signed release, or one the update mode installed:
+or ended something), limits (a run at 95 % of its memory, swap or CPU limit, out of memory), run-ended,
+run-failed, budget (a run used 80 % or all of a budget: sandbox-ai spend), update (a newer signed release, or one the update mode installed:
 sandbox-ai update mode). Default: questions and alarms. --events all takes every one. When: away (the default: only while neither the desktop app nor the web
 interface watches the questions - the times a desktop notification would show) or always. Alarms go out always,
 also in quiet hours. Quiet hours (local time, e.g. 22:00-07:00) hold back everything else; it is not sent later.
@@ -85,7 +85,7 @@ EVENTS = {
     "alarms": ("a canary went off, or a run lost its supervisor (sent always, also in quiet hours)",
                "an alarm on {host}", "alarms"),
     "safeguards": ("a safeguard refused or ended something in a run", "a safeguard acted on {host}", "safeguard events"),
-    "limits": ("a run is at its memory, CPU or process limit", "a run is at a limit on {host}", "limit warnings"),
+    "limits": ("a run works at 95 % of its memory, swap or CPU limit, or ran out of memory", "a run is at a limit on {host}", "limit warnings"),
     "run-ended": ("a run ended (also stopped by you)", "a run ended on {host}", "runs ended"),
     "run-failed": ("a run ended with an error, or its start failed", "a run failed on {host}", "runs failed"),
     "budget": ("a run's model requests used 80 % or all of a budget (sandbox-ai spend)",

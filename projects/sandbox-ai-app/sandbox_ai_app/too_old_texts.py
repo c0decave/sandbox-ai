@@ -275,6 +275,9 @@ TEXTS = {
 
 # Texts that sound alike and are something else: {text: why no update is offered with it}.
 OTHER = {
+    'It has no kept start to keep them in (a task, or started with --no-keep), or its sandbox-ai is older':
+        "the Limits dialog's greyed Keep tooltip when the limits were not read: which of the two is not known, and the "
+        "dialog's own read failure offers the update (ui_dialogs.LimitsDialog, limits --keep)",
     'This kind is not known to this sandbox-ai: update it.':
         "a filter field's tooltip: Update sandbox-ai stands beside the filters (conn_page_filters.filter_update)",
     'This outcome is not known to this sandbox-ai: update it.':

@@ -441,8 +441,22 @@ UPDATE_FIXES = {"checkout": "update its checkout there now (git pull --ff-only, 
 
 def update_fix_offered(result, a, out, read=None, terminal=None):
     """What host RESULT's own update could not do ("fix": update's), asked once on a terminal and done right here -
-    then its update's lines once more (dead-end audit r8, C8-3: a line to type on that machine)."""
+    then its update's lines once more (dead-end audit r8, C8-3: a line to type on that machine). An older release
+    refused ("downgrade"): asked with No first, never taken unasked (review 0.2.92 hosts r1, F1)."""
     fix, name = result.get("fix"), result.get("name")
+    if fix == "downgrade" and not result.get("after"):
+        if not FIXES().choice_asked(f"{printable(name)}: install the older release {printable(a.release or '')} "
+                                    "there anyway (--allow-downgrade)".replace("  ", " "), read, terminal):
+            return
+        try:
+            again = update(name, a.release, a.sudo, allow_downgrade=True,
+                           **({"installation_": a.installation} if a.installation not in (None, "all") else {}))
+        except (OSError, ValueError) as exc:
+            again = {"error": printable(exc)}
+        result.update(again)
+        for line in update_lines(result):
+            out(line)
+        return
     if fix not in UPDATE_FIXES or result.get("after") or (fix == "from-here" and a.release is not None):
         return
     if not (FIXES().on_terminal() if terminal is None else terminal):
@@ -460,13 +474,15 @@ def update_fix_offered(result, a, out, read=None, terminal=None):
 
 
 def update_many(names, version=None, sudo=None, jobs=1, path=None, runner=subprocess.run, done=None,
-                from_here=False, installation_=None, fix=False):
+                from_here=False, installation_=None, fix=False, allow_downgrade=False):
     """[update result] for the hosts NAMES in their order, JOBS at a time; DONE(result) as each one ends.
-    INSTALLATION_: as update's; "all": each install.sh installation of a host, one result each. FIX: as update's."""
+    INSTALLATION_: as update's; "all": each install.sh installation of a host, one result each. FIX, ALLOW_DOWNGRADE:
+    as update's."""
     def one(name, which=installation_):
         try:
             result = update(name, version, sudo, path, runner, from_here=from_here,
-                            **({"installation_": which} if which is not None else {}), **({"fix": True} if fix else {}))
+                            **({"installation_": which} if which is not None else {}), **({"fix": True} if fix else {}),
+                            **({"allow_downgrade": True} if allow_downgrade else {}))
         except (OSError, ValueError) as exc:
             result = {"name": name, "before": None, "after": None, "changed": False, "error": printable(exc),
                       "needs_password": False, "needs_sudo": False, "notes": [], "fixed": []}
@@ -826,6 +842,9 @@ def cli(argv_, out=print):
                           help="set the host's own update mode instead (off, notify, download, auto: sandbox-ai "
                                "update mode there); nothing is installed now")
     updating.add_argument("--at", metavar="HH:MM[-HH:MM]", help="with --mode auto: its window there (local time)")
+    updating.add_argument("--allow-downgrade", action="store_true",
+                          help="a release older than the one installed there is installed too (with --version: "
+                               "back to that one)")
     updating.add_argument("--installation", choices=["user", "system", "all"],
                           help="which installation there (hosts list --json: installations): the user's own, the "
                                "system one, or all; default: the one the host's commands run (the user's own first, "
@@ -1008,14 +1027,16 @@ def cli(argv_, out=print):
             raise ValueError("name the hosts to update, or --all (every host of the list)")
         names = sorted(load()) if a.all else list(dict.fromkeys(a.names))
         if not names:
-            out("no hosts to update; add one with: sandbox-ai hosts add NAME USER@HOST")
+            # (--json: an empty list, never a sentence a program cannot read - review 0.2.92 hosts r1, F3)
+            out("[]" if a.json else "no hosts to update; add one with: sandbox-ai hosts add NAME USER@HOST")
             return 0
         if a.at is not None and a.mode is None:
             raise ValueError("--at is the window of --mode auto")
         if a.mode is not None:
-            if a.release is not None or a.from_here or a.sudo is not None or a.installation is not None:
-                raise ValueError("--mode sets the host's update mode; --version, --from-here, --sudo and "
-                                 "--installation are for an update now")
+            if a.release is not None or a.from_here or a.sudo is not None or a.installation is not None or \
+                    a.allow_downgrade:
+                raise ValueError("--mode sets the host's update mode; --allow-downgrade, --version, --from-here, "
+                                 "--sudo and --installation are for an update now")
             hosts = load()
             for name in names:
                 if name != LOCAL and name not in hosts:
@@ -1038,9 +1059,11 @@ def cli(argv_, out=print):
             raise ValueError("--jobs is 1-8")
         if a.release is not None and not VERSION.fullmatch(a.release):
             raise ValueError("--version expects X.Y.Z")
-        if a.from_here and a.release is not None:
+        if a.from_here and (a.release is not None or a.allow_downgrade):
             # before any output or SSH: the two contradict each other (hosts install refuses them the same way)
-            raise ValueError("--from-here installs this machine's version; --version is for the signed release")
+            raise ValueError("--from-here installs this machine's version; "
+                             f"{'--version' if a.release is not None else '--allow-downgrade'} is for the signed "
+                             "release")
         if a.from_here and LOCAL in names:
             raise ValueError("--from-here is for another host (this machine updates with: sandbox-ai update)")
         hosts = load()
@@ -1055,7 +1078,8 @@ def cli(argv_, out=print):
         results = update_many(names, a.release, a.sudo, a.jobs,
                               done=None if a.json else lambda result: [out(line) for line in update_lines(result)]
                               if not (result.get("needs_password") and sys.stdin.isatty()) else None,
-                              from_here=a.from_here, installation_=a.installation, fix=a.fix)
+                              from_here=a.from_here, installation_=a.installation, fix=a.fix,
+                              allow_downgrade=a.allow_downgrade)
         for result in [] if a.json or a.fix else results:
             update_fix_offered(result, a, out)
             other_way(result, a, out)
@@ -1078,7 +1102,8 @@ def cli(argv_, out=print):
                 which = (result.get("installation") or {}) if a.installation == "all" else {}
                 which = (which.get("path") or "").rsplit("/versions/", 1)[0] if which.get("path") else a.installation
                 try:
-                    command = update_terminal(result["name"], a.release, installation_=which)
+                    command = update_terminal(result["name"], a.release, installation_=which,
+                                              allow_downgrade=a.allow_downgrade)
                     status = subprocess.run(command).returncode
                 except (OSError, ValueError) as exc:
                     result["error"] = printable(exc)
@@ -1101,6 +1126,7 @@ def cli(argv_, out=print):
                     (FIXES().on_terminal() or FIXES().assumed()) and reached_again(result["name"], 255):
                 try:
                     again = update(result["name"], a.release, a.sudo, from_here=a.from_here,
+                                   allow_downgrade=a.allow_downgrade,
                                    installation_=None if a.installation == "all" else a.installation)
                 except (OSError, ValueError) as exc:
                     again = {"error": printable(exc)}
@@ -1237,7 +1263,15 @@ def cli(argv_, out=print):
     # (the host's sandbox-ai names its hint commands as this machine types them: via_host.py - audit r3, R12, C3)
     via = {VIA_HOST_ENV: a.name} if a.name != LOCAL and via_host().wanted(args) and \
         REMOTE_ENV_VALUES[VIA_HOST_ENV].fullmatch(a.name) else None
-    command = argv(a.name, args, tty=sys.stdin.isatty(), env=via)
+    # (a --json command whose answer goes to a pipe or a file gets no terminal there: a terminal's one stream would put
+    #  the host's messages and questions into its answer, unseen - review 0.2.92 cli r3)
+    tty = sys.stdin.isatty() and (not json_asked(args) or sys.stdout.isatty())
+    command = alone = argv(a.name, args, tty=tty, env=via)
+    # (without a terminal through the host's shared connection when one answers - never one started for it, and never
+    # a terminal's: performance round 0.2.92, remote p2)
+    shared = live_master(a.name) if a.name != LOCAL and not tty and not console else None
+    if shared is not None:
+        command = argv(a.name, args, env=via, control=shared[1])
     begun = time.monotonic()
     try:
         if a.name != LOCAL and console:
@@ -1261,7 +1295,7 @@ def cli(argv_, out=print):
                         in FIXES().YES[:5]:
                     status = artex_console_tunnel(a.name, int(ports[0]))
         else:
-            status = subprocess.run(command).returncode
+            status = ran_there(command, args, shared, alone)
     finally:
         if tunnel is not None:
             tunnel.close("the start ended")
@@ -1270,7 +1304,7 @@ def cli(argv_, out=print):
     text = f"{a.name}: sandbox-ai {LOG.command_line(args)} (hosts run, {time.monotonic() - begun:.1f} s): exit " \
            f"status {status}"
     if status in (255, 126, 127) and a.name != LOCAL and reached_again(a.name, status, text, fix=fix_given):
-        status = subprocess.run(command).returncode  # (what kept the host from answering is fixed: the command again)
+        status = ran_there(alone, args)  # (what kept the host from answering is fixed: the command again)
         LOG.info("hosts", f"{a.name}: sandbox-ai {LOG.command_line(args)} (hosts run, again after the fix): exit "
                           f"status {status}")
     elif status == 255:
@@ -1283,10 +1317,59 @@ def cli(argv_, out=print):
                     a.name, f"{printable(a.name)}: its sandbox-ai does not know `sandbox-ai "
                             f"{printable(LOG.command_line(args))}` yet", fix=fix_given or None):
             # (an older sandbox-ai there: its update offered, then the same command - r8 C8-2, the raw usage text)
-            status = subprocess.run(command).returncode
+            status = ran_there(alone, args)
         elif status not in (0, 130) and a.name != LOCAL:  # (what the start named and the host lacks: its refusal)
             if secrets_brought(a.name, args) and tunnel is None and not console:
-                status = subprocess.run(command).returncode  # (the host keeps them now: the same start again)
+                status = ran_there(alone, args)  # (the host keeps them now: the same start again)
+    if status not in (0, 255) and json_asked(args) and not getattr(ran_there, "answered", True) and \
+            not getattr(ran_there, "said", True):
+        # (a --json command there that gave no answer of its own - a sandbox-ai there before 0.2.92: the dispatcher's
+        # shared answer says what failed, never an empty error - review 0.2.92 cli r3)
+        print(f"sandbox-ai hosts run: {printable(a.name)}: sandbox-ai {printable(LOG.command_line(args))} gave no "
+              f"answer there (exit status {status}; its message is above)", file=sys.stderr)
+    return status
+
+
+def json_asked(args):
+    """Whether the command ARGS run on a host was given --json (-j, --json=...) among its own words (before a "--")."""
+    words = args[:args.index("--")] if "--" in args else args
+    return any(word in ("--json", "-j") or str(word).startswith("--json=") for word in words)
+
+
+def ran_there(command, args, shared=None, alone=None):
+    """The exit status of COMMAND (`hosts run`'s ssh, or this machine's sandbox-ai) for the words ARGS, its output to
+    this terminal. For a --json command (json_asked) its standard output is passed on through sys.stdout as it comes,
+    so that the dispatcher knows the host's answer and adds none of its own (main.Written; before, a failing command
+    there printed its answer and then this side's {"ok": false, "error": ""} - two documents, review 0.2.92 cli r3);
+    ran_there.answered says whether any came. SHARED: (entry, control socket) of the host's shared connection that
+    COMMAND goes through (live_master), ALONE the same command on a connection of its own: run once more when the
+    master took no session (nothing reached the host: passed_on.refused), as run() does; a command that may have run
+    is never run twice."""
+    ran_there.answered = ran_there.said = True
+    if shared is None and not json_asked(args):
+        return subprocess.run(command).returncode
+    # (its standard output and error both through this process: main sees the host's answer, and from an older host
+    # that printed none, its error words for this machine's answer - review 0.2.92 hosts r3)
+    status = passed_on(command) if shared is None else passed_on(command, binary=not json_asked(args), shared=True)
+    ran_there.answered, ran_there.said = passed_on.answered, passed_on.said
+    if shared is None:
+        return status
+    entry, control = shared
+    refused = passed_on.refused
+    note_carried(control, status not in (124, 127, 255) and not refused)
+    if status == 255:
+        # (the master may be dead - it still answers -O check: it takes no new sessions, the next command makes a
+        # new one; the commands running through it go on)
+        stop_master(entry, control, how="stop")
+        if refused and not passed_on.answered and not passed_on.other and alone is not None:
+            LOG.debug("hosts", f"the shared SSH connection took no session ({LOG.tail(chr(10).join(refused))}): "
+                               "the command on a connection of its own")
+            return ran_there(alone, args)
+        for line in refused:  # (ssh's own words of why it failed: said as it said them)
+            print(line, file=sys.stderr)
+    elif refused:  # (ssh connected on its own after them: a connection of its own never says them)
+        LOG.debug("hosts", f"the shared SSH connection took no session ({LOG.tail(chr(10).join(refused))}): ssh "
+                           "connected on its own")
     return status
 
 
@@ -1389,11 +1472,130 @@ def via_host():
 
 def fix_option(words):
     """(whether --fix stands among the words between `hosts run NAME` and the "--", the words without it): the
-    connection's fix without asking first, as `hosts test NAME --fix` (dead-end audit r4, Q11)."""
-    end = words.index("--") if "--" in words else 0
+    connection's fix without asking first, as `hosts test NAME --fix` (dead-end audit r4, Q11). Only among hosts
+    run's own options: argparse takes the "--" right after NAME away, so in `hosts run nas -- claude --fix -- -p hi`
+    the "--" is the command's own and its --fix the command's (before, it was taken here and the start ran there
+    without it - review 0.2.92 hosts r2)."""
+    index = 0
+    while index < len(words) and words[index] != "--":
+        word = words[index]
+        if word in ("--send-file", "--llm-tunnel"):
+            index += 2
+        elif word in ("--fix", "--web-tunnel", "--artex-tunnel") or word.startswith(("--send-file=", "--llm-tunnel=")):
+            index += 1
+        else:
+            return False, list(words)  # (the command's own words)
+    end = index if index < len(words) else 0  # (no "--": nothing of hosts run's own)
     if "--fix" not in words[:end]:
         return False, list(words)
     return True, [word for word in words[:end] if word != "--fix"] + list(words[end:])
+
+
+def json_words(args):
+    """Whether the sandbox-ai words ARGS run on a host give --json (-j, --json=...) before an agent's "--" (as
+    main.json_wanted reads a command's own words)."""
+    words = [str(word) for word in args]
+    words = words[:words.index("--")] if "--" in words else words
+    return any(word in ("--json", "-j") or word.startswith("--json=") for word in words)
+
+
+# The beginnings of what ssh itself says when a shared connection took no session (MUX_REFUSED), and of its note of a
+# host key learnt: a first line of standard error that may be one of them is held until its end (passed_on, SHARED).
+MUX_SAID = ("mux_client_", "muxclient", "mux_master", "Control socket connect(", "ControlSocket ",
+            "Session open refused by peer", "master refused", "master is not running", "Warning: Permanently added")
+
+
+def passed_on(command, stdin=None, binary=False, shared=False):
+    """The exit status of COMMAND (ssh to a host running a --json command), its standard output and error written
+    on through this process's sys.stdout and sys.stderr as they come: main sees the host's own answer (no second
+    {"ok": false} after it) and, from an older host that printed none, its error words for this machine's answer.
+    Before, the host's output went past both (review 0.2.92 hosts r3). BINARY: byte for byte (straight to the
+    streams' descriptors: an archive, any bytes; a reader that went away ends ssh as it would without this process
+    between). SHARED (COMMAND goes through a shared connection): ssh's own lines at the start of standard error that
+    the master took no session (MUX_REFUSED) are held back - passed_on.refused; passed_on.other: anything else came on
+    standard error."""
+    import codecs
+    import selectors
+    process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    passed_on.answered = passed_on.said = passed_on.other = False
+    passed_on.refused = []
+
+    def writer(stream):
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            fd = stream.fileno() if binary else None
+        except (AttributeError, OSError, ValueError):  # (no descriptor of its own - a test's: as text)
+            fd = None
+
+        def write(data):
+            if fd is not None:
+                stream.flush()
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+                return bool(data)
+            text = decoder.decode(data, final=not data)
+            if text:
+                stream.write(text)
+                stream.flush()
+            return bool(text)
+        return write
+    out, err = process.stdout.fileno(), process.stderr.fileno()
+    writes = {out: writer(sys.stdout), err: writer(sys.stderr)}
+    held = b"" if shared else None
+    try:
+        with selectors.DefaultSelector() as selector:
+            for fd in writes:
+                selector.register(fd, selectors.EVENT_READ)
+            while selector.get_map():
+                for key, _ in selector.select():
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        selector.unregister(key.fd)
+                    if key.fd == err and held is not None:
+                        data, held = held_back(held + data, not data)
+                    try:
+                        if writes[key.fd](data):
+                            if key.fd == out:
+                                passed_on.answered = True
+                            else:
+                                passed_on.said = True
+                    except BrokenPipeError:  # (its reader went away: ssh is told so, as without this process)
+                        if key.fd in selector.get_map():
+                            selector.unregister(key.fd)
+                        (process.stdout if key.fd == out else process.stderr).close()
+        return process.wait()
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        process.stdout.close()
+        process.stderr.close()
+
+
+def held_back(held, ended):
+    """(what of HELD - the start of a command's standard error through a shared connection - is written on now, what
+    is still held, or None once nothing is): ssh's own lines that the master took no session (MUX_REFUSED) are kept
+    in passed_on.refused, not written; a first line that may be one is held until its end (ENDED: no more comes)."""
+    written = b""
+    while True:
+        line, newline, rest = held.partition(b"\n")
+        text = line.decode("utf-8", "replace").strip()
+        if not newline:
+            if not ended and len(held) < 4096 and any(said.startswith(text) or text.startswith(said)
+                                                     for said in MUX_SAID):
+                return written, held
+            break
+        if not text or text.startswith("Warning: Permanently added"):
+            written, held = written + line + newline, rest
+        elif MUX_REFUSED.fullmatch(text):
+            passed_on.refused.append(text)
+            held = rest
+        else:
+            break
+    passed_on.other = passed_on.other or bool(held.strip())
+    return written + held, None
 
 
 REACHING = []  # the hosts whose connection is being fixed just now (run_reached: never from within its own fix)
@@ -2024,7 +2226,8 @@ def send_file_cli(name, args, source):
     command = [*ssh_base(entry, False), neutral_command(script)]
     begun = time.monotonic()
     with open(source, "rb") as stream:
-        status = subprocess.run(command, stdin=stream).returncode
+        status = passed_on(command, stdin=stream) if json_words(args) else \
+            subprocess.run(command, stdin=stream).returncode
     LOG.log("DEBUG" if status == 0 else "INFO", "hosts",
             f"{name}: sandbox-ai {LOG.command_line(args)} with {Path(source).name} sent (hosts run, "
             f"{time.monotonic() - begun:.1f} s): exit status {status}")

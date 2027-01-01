@@ -103,14 +103,16 @@ def test_a_hosts_status_asks_its_installations_through_the_shared_connection_bes
     same five ssh calls - one login less, one wait less."""
     status = h.host_status("ct1")
     calls = fake["calls"]()
-    assert [c["kind"] for c in calls if c["kind"] != "shared"] == ["master", "-O check"], calls
+    # (the update check after them without -O check: the master carried the version just now - hosts.MASTER_TRUSTED,
+    # performance round 0.2.92, remote)
+    assert [c["kind"] for c in calls if c["kind"] != "shared"] == ["master"], calls
     assert not [c for c in calls if c["kind"] == "own"], "no connection of its own beside the shared one"
     sessions = {c["what"]: c for c in calls if c["kind"] == "shared"}
     assert sorted(sessions) == ["installations", "update --check", "version --verbose"]
     version, probe = sessions["version --verbose"], sessions["installations"]
     assert probe["began"] < version["ended"] and version["began"] < probe["ended"], "asked side by side"
     assert sessions["update --check"]["began"] >= max(version["ended"], probe["ended"]), "the check after both"
-    assert len(calls) == 5
+    assert len(calls) == 4
     # The same status as one after another on connections of their own (SANDBOX_AI_SSH_MULTIPLEX=0: as before).
     monkeypatch.setenv("SANDBOX_AI_SSH_MULTIPLEX", "0")
     fake["log"].write_text("")
@@ -128,7 +130,7 @@ def test_hosts_list_refresh_logs_in_once_per_host(fake):
     assert h.cli(["list", "--refresh"], lines.append) == 0
     calls = fake["calls"]()
     assert [c["kind"] for c in calls].count("master") == 4 and not [c for c in calls if c["kind"] == "own"]
-    assert len(calls) == 4 * 5
+    assert len(calls) == 4 * 4  # (0.2.92: no -O check after the version: the master carried it just now)
     assert sum("0.2.90, up to date" in line for line in lines) == 4
 
 

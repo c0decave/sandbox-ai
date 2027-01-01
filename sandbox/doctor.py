@@ -59,10 +59,10 @@ NO_ANSWER = 124       # run()'s status for a command that did not end in time
 _unanswered = set()   # the podman command lines (before the subcommand) that did not answer: not asked again
 
 
-def run(cmd, timeout=None):
+def run(cmd, timeout=None, noted=True):
     """(returncode, stdout) of CMD; 127 if it cannot run, NO_ANSWER if it did not end within TIMEOUT (default
     PODMAN_TIMEOUT). A podman that did not answer once is not asked again in this process: a hanging Podman made
-    doctor wait 30 s for each of its checks (minutes)."""
+    doctor wait 30 s for each of its checks (minutes). NOTED False: that is left to the caller (unanswered)."""
     base = tuple(cmd[:3]) if cmd[1:2] == ["--remote"] else tuple(cmd[:1])
     if cmd[:1] == ["podman"] and base in _unanswered:
         return NO_ANSWER, ""
@@ -71,11 +71,17 @@ def run(cmd, timeout=None):
                                 stdin=subprocess.DEVNULL)
         return result.returncode, result.stdout.strip()
     except subprocess.TimeoutExpired:
-        if cmd[:1] == ["podman"]:
+        if cmd[:1] == ["podman"] and noted:
             _unanswered.add(base)
         return NO_ANSWER, ""
     except OSError:
         return 127, ""
+
+
+def unanswered(cmd):
+    """Noted as run() notes a podman CMD that did not answer (asked ahead with noted=False: images_asked)."""
+    if cmd[:1] == ["podman"]:
+        _unanswered.add(tuple(cmd[:3]) if cmd[1:2] == ["--remote"] else tuple(cmd[:1]))
 
 
 def podman_answers(podman_url=None):
@@ -343,17 +349,72 @@ def sudo_podman(argv):
         return list(argv)
 
 
-def check_image(agent, podman_url=None):
+def image_labels_command(agent, podman_url=None):
+    """The podman command that reads the labels check_image looks at of AGENT's image - under sudo the user's own
+    store's (what their sandboxes see), never root's: allusers.sudo_podman."""
+    return sudo_podman([*podman_base(podman_url), "image", "inspect", f"localhost/{agent}-sandbox:latest", "--format",
+                        '{{index .Labels "sandbox-ai.agent-version"}}|{{index .Labels "sandbox-ai.build-hash"}}'])
+
+
+IMAGES_AT_ONCE = 8  # podman image inspect asked at a time by images_asked
+
+
+def images_asked(agents, podman_url=None):
+    """{agent: (command, (returncode, stdout))} of check_image's podman command of each of AGENTS, asked at once
+    (IMAGES_AT_ONCE at a time): doctor asked for the 15 agents' images one after the other, a podman process each
+    (0.05-0.2 s, through podman machine more - performance round 0.2.92 cli p1). {} where check_image asks nothing
+    (no podman, Podman not answering). A command that does not answer is noted by check_image, in AGENTS' order, as
+    one asked by itself is (the ones after it then skipped as before)."""
+    if not shutil.which("podman") or not podman_answers(podman_url):
+        return {}
+    commands = {agent: image_labels_command(agent, podman_url) for agent in agents}
+    found, pending, lock = {}, iter(commands), threading.Lock()
+
+    def asking():
+        while True:
+            with lock:
+                agent = next(pending, None)
+            if agent is None:
+                return
+            found[agent] = (commands[agent], run(commands[agent], noted=False))
+
+    workers = [threading.Thread(target=asking, name="sandbox-ai doctor images", daemon=True)
+               for _ in range(min(IMAGES_AT_ONCE, len(commands)))]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    return found
+
+
+def image_checks(podman_url=None, seen=None):
+    """check_image of every agent of AGENTS, their images asked at once (images_asked) - not a check_ of its own: a
+    stand-in check_image (a test's) gets nothing asked ahead of it, and nothing of the host is asked for it. SEEN (a
+    dict): its "images" the agents whose image Podman has, in AGENTS' order, when they were asked of the Podman
+    check_dns asks (podman_base: not SUDO_USER's store) - check_dns then asks no `podman image exists` of its own."""
+    asked = images_asked(AGENTS, podman_url) if check_image is OWN_CHECK_IMAGE else {}
+    base = podman_base(podman_url)
+    if seen is not None and asked and all(command[:len(base) + 2] == [*base, "image", "inspect"]
+                                          for command, _ in asked.values()):
+        seen["images"] = [agent for agent in AGENTS if agent in asked and asked[agent][1][0] == 0]
+    return [check_image(agent, podman_url, asked.get(agent)) if asked else check_image(agent, podman_url)
+            for agent in AGENTS]
+
+
+def check_image(agent, podman_url=None, asked=None):
+    """The check of AGENT's image; ASKED: (its command, run()'s answer) asked ahead (images_asked)."""
     image = f"localhost/{agent}-sandbox:latest"
     title = f"Image {agent}"
     if not shutil.which("podman"):
         return "skip", title, "no podman", ""
     if not podman_answers(podman_url):
         return "skip", title, "Podman does not answer", ""
-    # (under sudo: the user's own store - what their sandboxes see -, never root's: allusers.sudo_podman)
-    code, labels = run(sudo_podman([*podman_base(podman_url), "image", "inspect", image, "--format",
-                                    '{{index .Labels "sandbox-ai.agent-version"}}|'
-                                    '{{index .Labels "sandbox-ai.build-hash"}}']))
+    if asked is not None:
+        command, (code, labels) = asked
+        if code == NO_ANSWER:
+            unanswered(command)  # (as run() notes it: the images after this one are skipped)
+    else:
+        code, labels = run(image_labels_command(agent, podman_url))
     if code != 0:
         return "skip" if agent in OPTIONAL else "warn", title, f"{image} missing", f"sandbox-ai build {agent}"
     version, _, built_from = labels.partition("|")
@@ -370,15 +431,19 @@ def check_image(agent, podman_url=None):
     return "ok", title, f"{image}, {agent} {version}", ""
 
 
+OWN_CHECK_IMAGE = check_image  # (image_checks: this module's own, not a stand-in)
+
+
 DNS_NAMES = ("api.anthropic.com", "api.openai.com")  # the names the DNS check asks (two providers' APIs)
 
 
-def check_dns(podman_url=None, backend="podman", look_up=None, pod_lookup=None, image=None):
+def check_dns(podman_url=None, backend="podman", look_up=None, pod_lookup=None, image=None, images=None):
     """DNS as a start needs it: this host's resolver, and - for Podman - the resolver of Podman's network, asked in a
     container of an agent image as a start asks it (agent_sandbox.resolve_pod_hosts). Not one name in Podman's
     network while this host answers: pasta's DNS forward (a 127.0.0.53 stub, a VPN that took the resolver). Each name
     answered by itself (name_lookup.py), so a dead resolver is said in seconds. SANDBOX_AI_DOCTOR_NO_DNS=1 skips it
-    (the tests, a host without network on purpose)."""
+    (the tests, a host without network on purpose). IMAGES: the agents whose image this Podman has (image_checks
+    asked them already), else each agent's image is asked for here, one after the other."""
     title = "DNS"
     if os.environ.get("SANDBOX_AI_DOCTOR_NO_DNS") == "1":
         return "skip", title, "not checked (SANDBOX_AI_DOCTOR_NO_DNS=1)", ""
@@ -397,8 +462,11 @@ def check_dns(podman_url=None, backend="podman", look_up=None, pod_lookup=None, 
     if backend not in ("podman", "both") or not shutil.which("podman") or not podman_answers(podman_url):
         return "ok", title, f"this host resolves {', '.join(sorted(host_ok))}", ""
     if pod_lookup is None:
-        image = image or next((f"localhost/{agent}-sandbox:latest" for agent in AGENTS if run(
-            [*podman_base(podman_url), "image", "exists", f"localhost/{agent}-sandbox:latest"])[0] == 0), None)
+        # (a host without images: 15 `podman image exists` one after the other, 0.8 s - performance round 0.2.92
+        #  cli p2)
+        image = image or next((f"localhost/{agent}-sandbox:latest" for agent in AGENTS if (
+            agent in images if images is not None else run(
+                [*podman_base(podman_url), "image", "exists", f"localhost/{agent}-sandbox:latest"])[0] == 0)), None)
         if image is None:
             return ("ok", title, f"this host resolves {', '.join(sorted(host_ok))}; Podman's network not checked "
                     "(no agent image built)", "")
@@ -419,6 +487,38 @@ def check_dns(podman_url=None, backend="podman", look_up=None, pod_lookup=None, 
     except ValueError as exc:
         return "warn", title, f"Podman's network was not checked: {str(exc).splitlines()[0][:200]}", ""
     return "ok", title, f"this host and Podman's network resolve {', '.join(DNS_NAMES)}", ""
+
+
+OWN_CHECK_DNS = check_dns  # (dns_ahead: this module's own, not a stand-in)
+
+
+def dns_ahead(podman_url=None, backend="podman", images=None):
+    """check_dns's row as a callable that gives it. With IMAGES known (image_checks) its lookup container - a `podman
+    run`, 0.5-1.5 s, doctor's longest check - runs in a thread of its own while the checks after it run (performance
+    round 0.2.92 cli p2): it calls no run() of doctor's and notes nothing they read, and it reads whether Podman
+    answers within its host lookup's few seconds, before one of their podman calls (30 s) could be noted as not
+    answering. A stand-in check_dns (a test's), or IMAGES None (then it asks for them itself): run here, as before."""
+    if check_dns is not OWN_CHECK_DNS or images is None:
+        row = check_dns(podman_url, backend)
+        return lambda: row
+    done = {}
+
+    def work():
+        try:
+            done["row"] = check_dns(podman_url, backend, images=images)
+        except BaseException as exc:  # noqa: BLE001 - raised where its row is asked for
+            done["error"] = exc
+
+    # (a daemon: a doctor ended by Ctrl+C does not wait for it; its podman run --rm ends and removes itself)
+    worker = threading.Thread(target=work, name="sandbox-ai doctor dns", daemon=True)
+    worker.start()
+
+    def row():
+        worker.join()
+        if "error" in done:
+            raise done["error"]
+        return done["row"]
+    return row
 
 
 def check_artex_image(podman_url=None, found=False):
@@ -464,10 +564,13 @@ def refresh_failure(image):
 
 
 def images_module():
-    spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_doctor", HERE / "images.py")
-    loaded = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(loaded)
-    return loaded
+    """images.py, loaded once (check_image of each of 15 agents loaded it anew: performance round 0.2.92 cli p1)."""
+    if "images" not in _modules:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_doctor", HERE / "images.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _modules["images"] = loaded  # published only once loaded
+    return _modules["images"]
 
 
 def check_vpn(podman_url=None, modules=Path("/sys/module"), tun=Path("/dev/net/tun")):
@@ -1179,14 +1282,35 @@ def check_orphans(entries=None):
             " | ".join(f"{printable(entry['name'])}: {printable(entry.get('orphaned_why') or '')}" for entry in orphans))
 
 
+_mcp_run = threading.local()  # .listed (mcp_listed): of the checks() run going on in this thread
+
+
+def mcp_listed():
+    """(mcp.py as the launcher loads it, its server_list()): in a checks() run once for all of its MCP checks - each
+    loaded mcp.py and read every definition anew, team.py with them (4 x 1.5 MiB, 30 ms; performance round 0.2.92
+    cli p2) - the error of either raised again for each, as each said it; called by itself (a test), asked anew."""
+    listed = getattr(_mcp_run, "listed", None)
+    if listed is None:  # (not in a checks() run)
+        mcp = launcher().load_mcp_module()
+        return mcp, mcp.server_list()
+    if not listed:
+        try:
+            mcp = launcher().load_mcp_module()
+            listed.append((mcp, mcp.server_list()))
+        except Exception as exc:  # noqa: BLE001 - each MCP check says it, as before
+            listed.append(exc)
+    if isinstance(listed[0], Exception):
+        raise listed[0]
+    return listed[0]
+
+
 def check_mcp_network(servers=None, problem=None):
     """The catalog MCP servers with network: where each reaches (the internet without your local network, only its
     hosts, or your network too), that this host can load their egress rules (nft, nsenter: without them they do not
     start), and what to change - a full server whose catalog entry needs only its hosts, one that reaches your
     network. SERVERS: mcp.server_list(); PROBLEM: mcp_egress.prerequisite_problem."""
     try:
-        mcp = launcher().load_mcp_module()
-        found = mcp.server_list() if servers is None else servers
+        mcp, found = mcp_listed() if servers is None else (launcher().load_mcp_module(), servers)
         networked = [entry for entry in found if entry.get("network") not in (None, "none", "offline")]
         if networked and problem is None:
             problem = mcp.egress_module().prerequisite_problem("podman")
@@ -1251,8 +1375,7 @@ def check_mcp_images(servers=None):
     update` takes it (its signature checked again, the definition's folders, variables, limits and network kept).
     SERVERS: mcp.server_list()."""
     try:
-        mcp = launcher().load_mcp_module()
-        found = mcp.server_list() if servers is None else servers
+        mcp, found = mcp_listed() if servers is None else (launcher().load_mcp_module(), servers)
     except Exception as exc:  # noqa: BLE001 - the other checks go on
         return "skip", "MCP images", f"not looked at ({launcher().printable(str(exc))[:200]})", ""
     catalog = [entry for entry in found if entry.get("own") and entry.get("kind") in ("image", "rootfs")
@@ -1281,8 +1404,7 @@ def check_mcp_endpoints(servers=None, secret=None, listening=None):
     (sandbox-ai secrets) and something listening at its address (a quick look, no MCP: sandbox-ai mcp endpoint NAME
     check asks it). SERVERS: mcp.server_list(); SECRET(name): the secret's value or None; LISTENING(definition)."""
     try:
-        mcp = launcher().load_mcp_module()
-        found = mcp.server_list() if servers is None else servers
+        mcp, found = mcp_listed() if servers is None else (launcher().load_mcp_module(), servers)
         secret = secret or mcp.secret_value
         listening = listening or (lambda d: mcp.endpoint_listening(d["endpoint"],
                                                                     lan=mcp.endpoints_module().is_lan(d)))
@@ -1318,8 +1440,7 @@ def check_mcp_servers(servers=None, now=None):
     the limits their catalog recommends (they fail later, Chromium and the JVMs first). `sandbox-ai mcp check --all`
     starts each to find out now. SERVERS: mcp.server_list()."""
     try:
-        mcp = launcher().load_mcp_module()
-        found = mcp.server_list() if servers is None else servers
+        mcp, found = mcp_listed() if servers is None else (launcher().load_mcp_module(), servers)
     except Exception as exc:  # noqa: BLE001 - the other checks go on
         return "skip", "MCP servers", f"not looked at ({launcher().printable(str(exc))[:200]})", ""
     if not found:
@@ -1385,20 +1506,31 @@ def check_machine(runner=None, home=None, tmpdir=None):
 
 
 def checks(backend="podman", podman_url=None, cwd=None):
+    """The rows (status, title, detail, hint) of every check, in their order."""
+    _mcp_run.listed = []
+    try:
+        return all_checks(backend, podman_url, cwd)
+    finally:
+        _mcp_run.listed = None
+
+
+def all_checks(backend="podman", podman_url=None, cwd=None):
     if sys.platform == "darwin" and not podman_url:
         # macOS: Podman in podman machine's Linux VM; user namespaces, systemd, pasta, subuids and Bubblewrap are
         # the VM's (or Linux only), not this host's.
         result = [check_installation(), check_path_order(), check_updates(), check_packages(), check_user(),
                   check_python(), check_machine(),
                   check_podman(podman_url)]
-        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_artex_image(podman_url),
-                                                                          check_vpn(podman_url), check_dns(podman_url)]
+        seen = {}
+        result += image_checks(podman_url, seen) + [check_artex_image(podman_url), check_vpn(podman_url),
+                                                    dns_ahead(podman_url, images=seen.get("images"))]
         result += [check_login(agent) for agent in AGENTS]
         result += [check_kit(agent) for agent in AGENTS] + [check_kits(), check_plugins(), check_memory(cwd)]
         result += [check_git_identity(), check_secrets(), check_project(cwd), check_mode(cwd), check_privacy_rules(cwd),
                    check_address_by_name(cwd), check_dns_lists(), check_settings_files(),
                    check_sessions(), check_orphans(), check_remote_folders()]
-        return result
+        return [row() if callable(row) else row for row in result]
+    seen = {}  # (image_checks: the agents whose image Podman has, for check_dns)
     result = [check_installation(), check_path_order(), check_updates(), check_packages(), check_user(),
               check_python(), check_userns(), check_user_session(backend=backend, podman_url=podman_url),
               check_proxy_nat(), check_landlock()]
@@ -1406,9 +1538,8 @@ def checks(backend="podman", podman_url=None, cwd=None):
         result += [check_podman(podman_url), check_pasta(podman_url), check_init(podman_url)]
         if not podman_url:
             result += [check_subids(backend=backend), check_newuidmap()]
-        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_artex_image(podman_url),
-                                                                          check_vpn(podman_url)]
-    result.append(check_dns(podman_url, backend))
+        result += image_checks(podman_url, seen) + [check_artex_image(podman_url), check_vpn(podman_url)]
+    result.append(dns_ahead(podman_url, backend, seen.get("images")))  # (a callable: its row, asked for below)
     if backend in ("bwrap", "both"):
         result += [check_bwrap_tools(), check_tiocsti()]
         if backend == "bwrap":
@@ -1424,7 +1555,7 @@ def checks(backend="podman", podman_url=None, cwd=None):
                check_sessions(), check_orphans(), check_remote_folders(), check_mcp_network(),
                check_mcp_service_link(), check_mcp_images(), check_mcp_endpoints(), check_mcp_servers(),
                check_toolchains_outdated()]
-    return result
+    return [row() if callable(row) else row for row in result]
 
 
 def fixes():

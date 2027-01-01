@@ -327,7 +327,11 @@ MCP_PARTS = (
     "mcp_03_add_pull_start.py",
     "mcp_04_start_attach.py",
     "mcp_05_list_logs_watch.py",
+    "mcp_06_watch_log_reader.py",
 )
+# What each running server's log reader and each connection's watch run (--internal-log, --internal-watch): the last
+# part, a program of its own too - mcp.py with every part is 6 MiB more in each of those processes.
+LOG_READER = "mcp_06_watch_log_reader.py"
 
 
 class McpParts:

@@ -46,6 +46,7 @@ Standard library only.
 """
 import argparse
 import contextlib
+import errno
 import importlib.util
 import json
 import os
@@ -67,6 +68,7 @@ KINDS = ("mcp", "mcp-instance", "toolchain", "image", "burp")
 CATEGORY = {"mcp": "mcp", "mcp-instance": "mcp", "burp": "mcp", "toolchain": "toolchain", "image": "image"}
 ONLY = ("mcp", "toolchain", "image")  # --only: the categories (CATEGORY's values)
 HOST_SECONDS = 24 * 3600           # outdated on a host by hosts run: a dozen image builds there take hours
+HOSTS_AT_ONCE = 8                  # --hosts: the hosts whose lists are asked side by side (as hosts list asks them)
 KIND_TITLES = {"mcp": "MCP server", "mcp-instance": "older instance", "toolchain": "toolchain", "image": "image",
                "burp": "Burp extension"}
 
@@ -796,13 +798,15 @@ def host_words(a, update):
             *([f"--only={','.join(a.only)}"] if a.only else [])]
 
 
-def on_host(name, args, say, timeout=HOST_SECONDS):
+def on_host(name, args, say, timeout=HOST_SECONDS, first=None):
     """`sandbox-ai ARGS` (an outdated with --json) on host NAME by hosts run, each line it says passed to SAY as it
     comes ("NAME: ..."): {"name", "result" (its JSON, or None), "error" (None, or why)}. A sandbox-ai there too old
-    for the options gets its own signed update offered first (hosts.update_offered), then ARGS run again."""
+    for the options gets its own signed update offered first (hosts.update_offered), then ARGS run again. FIRST: the
+    (status, out, err) of its first run, asked already (on_hosts)."""
     hosts = load_module("hosts")
     for attempt in (0, 1):
-        status, out, err = hosts.run_lines(name, list(args), lambda line: say(f"{name}: {line}"), timeout=timeout)
+        status, out, err = first if first is not None and not attempt else \
+            hosts.run_lines(name, list(args), lambda line: say(f"{name}: {line}"), timeout=timeout)
         last = next((line.strip() for line in reversed((err or "").splitlines()) if line.strip()), "")
         if not attempt and hosts.too_old_there(name, status, out, err) and \
                 hosts.update_offered(name, f"{name}: {last}", again="outdated again"):
@@ -820,10 +824,54 @@ def on_host(name, args, say, timeout=HOST_SECONDS):
     return {"name": name, "result": result, "error": error}
 
 
+def on_hosts(names, args, say, timeout=HOST_SECONDS):
+    """[on_host of each of NAMES], the hosts asked side by side (performance round 0.2.92, remote: 3 hosts 100 ms away,
+    3.3 -> 1.1 s; each waited for the one before) and said as one after the other: the first one's lines as they come,
+    each other's once the ones before it are said - the same lines in the same order. Only this thread asks (a too old
+    sandbox-ai's update: on_host); an end from outside (Ctrl+C) ends every host's command."""
+    if len(names) < 2:
+        return [on_host(name, args, say, timeout) for name in names]
+    import concurrent.futures
+    hosts, started, lock, ending = load_module("hosts"), [], threading.Lock(), threading.Event()
+
+    def popen(*command, **kwargs):
+        with lock:
+            if ending.is_set():
+                raise OSError(errno.ECANCELED, "ended")
+            process = subprocess.Popen(*command, **kwargs)
+            started.append(process)
+        return process
+
+    def ask(name):
+        lines = []
+        return lines, hosts.run_lines(name, list(args), lambda line: lines.append(f"{name}: {line}"), timeout=timeout,
+                                      popen=popen)
+    pool = concurrent.futures.ThreadPoolExecutor(min(HOSTS_AT_ONCE, len(names) - 1))
+    try:
+        asked = [pool.submit(ask, name) for name in names[1:]]
+        rows = [on_host(names[0], args, say, timeout)]
+        for name, future in zip(names[1:], asked):
+            lines, first = future.result()
+            for line in lines:
+                say(line)
+            rows.append(on_host(name, args, say, timeout, first=first))
+        return rows
+    except BaseException:
+        with lock:
+            ending.set()
+            for process in started:
+                if process.poll() is None:
+                    hosts.end_group(process)
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def host_lines(rows, update):
     """What each host's outdated said, below this machine's: its list (after --update: what was taken, then the list
     read again), or its error first."""
     lines = []
+    via = load_module("via_host")
     for row in rows:
         lines.append(f"on {printable(row['name'], 60)}:")
         if row["result"] is None:
@@ -831,7 +879,14 @@ def host_lines(rows, update):
             continue
         if row["error"]:
             lines.append(f"  error: {row['error']}")
-        lines += ["  " + line for line in (done_lines if update else text_lines)(row["result"])]
+        # (its commands as this machine types them - `sandbox-ai hosts run NAME -- mcp update X` -: typed here as the
+        # host says them they act on this machine; review 0.2.92 hosts r1, F2)
+        shown = dict(row["result"])
+        if isinstance(shown.get("items"), list):
+            shown["items"] = [{**entry, "command": via.rewritten(str(entry["command"]), row["name"])}
+                              if isinstance(entry, dict) and isinstance(entry.get("command"), str) else entry
+                              for entry in shown["items"]]
+        lines += ["  " + via.rewritten(line, row["name"]) for line in (done_lines if update else text_lines)(shown)]
     return lines
 
 
@@ -1150,8 +1205,7 @@ def main(argv, out=print):
             if not a.only:
                 remember_listing(found)
             terminal = sys.stdin.isatty() and sys.stdout.isatty()
-            rows = [on_host(name, host_words(a, False), say) for name in names] \
-                if names and (not a.update or not a.yes) else []
+            rows = on_hosts(names, host_words(a, False), say) if names and (not a.update or not a.yes) else []
             if (not a.update or not a.yes) and not a.json:
                 for line in text_lines(found) + host_lines(rows, False):
                     out(line)

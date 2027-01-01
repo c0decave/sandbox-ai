@@ -264,8 +264,9 @@ APPROVALS, approvals = scenarios()
 # (monitor.Recorder.loop), the workspaces' start checkpoint (checkpoints.Pending.checkpoint) and the watch of its
 # network helper (endcause.EndWatch.watch_end: why the run ended).
 # (watch_claude_login: a Claude run's login sync, also for a login given while it runs - login give, auth R3 0.2.91)
+# (run: launcher_03.in_background's thread - the allowed names' lookup begun while the start's checks run: perf start p2)
 ASKS_NOTHING = ("watch_memory", "watch_pins", "safeguards", "loop", "checkpoint", "watch_end", "limits",
-                "watch_claude_login")
+                "watch_claude_login", "run")
 
 
 @approvals

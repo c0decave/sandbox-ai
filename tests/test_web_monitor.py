@@ -574,3 +574,24 @@ def test_an_older_usage_reading_never_replaces_a_newer_one(tmp_path):
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
     assert result["cards"] == 3 and result["none"] is False, result
+
+
+def test_disk_io_and_network_not_measured_are_said_never_0_bytes(tmp_path):
+    """The user 2026-12-31: disk IO and network shown as 0 bytes. A run whose collector measures neither says "not
+    measured" (why: its cell's title), one without a reason (its first look still to come) "-"."""
+    top = json.loads(json.dumps(TOP))
+    top["runs"][2]["unmeasured"] = {
+        "io": "not measured: no io controller for the run's cgroup (systemd: Delegate=io for user@.service) and its "
+              "processes' /proc/PID/io cannot be read",
+        "net": "not measured: podman stats gives no network figures for this run's containers"}
+    driver = tmp_path / "monitor.js"
+    driver.write_text(DRIVER)
+    import subprocess
+    run = subprocess.run(["node", str(driver), str(WEB / "app.js"), json.dumps(top), json.dumps(USAGE)],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["runs"][2] == ["api", "codex", "0.00 (0 %)", "3.0 GiB", "not measured", "not measured", "5"]
+    assert result["runs"][1][4:6] == ["-", "-"]
+    source = (WEB / "app.js").read_text()
+    assert "Delegate=io for user@.service) and its processes cannot be read." in source

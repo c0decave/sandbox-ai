@@ -45,6 +45,7 @@ TEXTS = {
     'Start the browser of {start}': 'Käynnistä kohteen {start} selain',
     'you only': 'vain sinä',
     'Reached at its endpoint: no container of it runs here, so it has no network of its own; the relay reaches exactly that address and port.': 'Tavoitetaan sen päätepisteessä: sen konttia ei ajeta täällä, joten sillä ei ole omaa verkkoa; välittäjä tavoittaa täsmälleen sen osoitteen ja portin.',
+    'Reached at its endpoint: no container of it runs here, so limits, folders, variables and a VPN do not apply.': 'Tavoitetaan sen päätepisteessä: sen konttia ei ajeta täällä, joten rajat, kansiot, muuttujat ja VPN eivät koske sitä.',
     'Release {targets}, the addresses you gave it': 'Salli {targets}, sille antamasi osoitteet',
     'every write (the default)': 'jokainen kirjoitus (oletus)',
     "the agent probed the privacy rules": "agentti tiedusteli tietosuojasääntöjä",
@@ -2825,4 +2826,5 @@ TEXTS = {
     '{provider}: credits used up': '{provider}: saldo loppu',
     'group ID': 'ryhmätunniste',
     'It goes there with its state and continues there, checked there first; then it is stopped on {host} (its HOME stays there until it is deleted).': 'Se siirtyy sinne tiloineen ja jatkaa siellä, ensin siellä tarkistettuna; sitten se pysäytetään koneella {host} (sen HOME säilyy siellä, kunnes se poistetaan).',
+    "Not measured: this host gives the run's cgroup no io controller (systemd: Delegate=io for user@.service) and its processes cannot be read.": 'Ei mitattu: tämä kone ei anna ajon cgroupille io-ohjainta (systemd: Delegate=io palvelulle user@.service), eikä sen prosesseja voi lukea.',
 }
