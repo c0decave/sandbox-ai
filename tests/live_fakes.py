@@ -694,7 +694,9 @@ if args[:2] in (["volume", "ls"], ["volume", "rm"], ["volume", "exists"], ["volu
         made = {"Name": args[-1], "Labels": dict(args[i + 1].split("=", 1) for i, word in enumerate(args[:-1])
                                                   if word == "--label")}
         volumes_file.parent.mkdir(parents=True, exist_ok=True)
-        volumes_file.write_text(json.dumps([*volumes, made]))
+        part = volumes_file.with_name(f"{volumes_file.name}.{os.getpid()}.part")  # (whole or not at all: a
+        part.write_text(json.dumps([*volumes, made]))  # reader of another podman call never sees half: CI #260)
+        os.replace(part, volumes_file)
         print(args[-1])
         sys.exit(0)
     if args[1] == "ls" and os.environ.get("FAKE_PODMAN_VOLUME_LS_FAIL"):
@@ -717,7 +719,9 @@ if args[:2] in (["volume", "ls"], ["volume", "rm"], ["volume", "exists"], ["volu
         sys.exit(2)
     if any(row["Name"] == args[-1] for row in rows):
         volumes = [v for v, row in zip(volumes, rows) if row["Name"] != args[-1]]
-        volumes_file.write_text(json.dumps(volumes))
+        part = volumes_file.with_name(f"{volumes_file.name}.{os.getpid()}.part")  # (whole or not at all: a
+        part.write_text(json.dumps(volumes))  # reader of another podman call never sees half: CI #260)
+        os.replace(part, volumes_file)
     sys.exit(0)
 if args[:2] == ["pod", "ps"]:
     if (os.environ.get("FAKE_PODMAN_POD_RM_FAIL") or os.environ.get("FAKE_PODMAN_POD_LIVE")) and \

@@ -252,8 +252,13 @@ def test_an_mcp_call_s_question_and_record_hide_the_run_s_secret_values():
         assert value not in out.getvalue() and "[redacted]" in out.getvalue()  # redact_activity on: masked
     finally:
         rt.set_activity_redaction(False)
-    # The relays of a run hand the values to every gateway they open.
-    relays = rt.McpRelays(secret_values=[value, "short"])
+    # The relays of a run hand the values to every gateway they open. (A fresh LIVE_SECRETS: one process is one run,
+    # and an earlier test of the same pytest process may have given a value to its own: CI #260)
+    live, rt.LIVE_SECRETS = rt.LIVE_SECRETS, type(rt.LIVE_SECRETS)()
+    try:
+        relays = rt.McpRelays(secret_values=[value, "short"])
+    finally:
+        rt.LIVE_SECRETS = live
     assert relays.values == [value]
 
 
