@@ -35,8 +35,14 @@ OPENS = []
 COUNTING = [False]
 
 
+# Python 3.9's pathlib opens through io.open with an opener that calls os.open: two "open" events for one file (from
+# 3.10 on one). The opener's own os.open is left out, so a read counts once on every Python (CI #259, py3.9: 500 == 250).
+def pathlib_opener(frame):
+    return frame is not None and frame.f_code.co_name == "_opener" and frame.f_code.co_filename.endswith("pathlib.py")
+
+
 def hook(event, args):
-    if COUNTING[0] and event == "open":
+    if COUNTING[0] and event == "open" and not (args[1] is None and pathlib_opener(sys._getframe(1))):
         OPENS.append(str(args[0]))
 
 

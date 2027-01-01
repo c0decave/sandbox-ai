@@ -20,6 +20,10 @@ def page(terminal, stub_web, sai, monkeypatch):
 
 def fake_ssh(tmp_path):
     tool = tmp_path / "sshbin" / "ssh"
+    if tool.exists():
+        # Made once: writing it again while an earlier tab's start executes it is "Text file busy" (ETXTBSY: CI #259,
+        # a slower runner still in that tab's execve).
+        return str(tool)
     tool.parent.mkdir(exist_ok=True)
     tool.write_text("#!/bin/sh\nexec sleep 60\n")
     tool.chmod(0o755)

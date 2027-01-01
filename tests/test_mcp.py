@@ -2870,10 +2870,17 @@ def test_a_servers_default_cpus_are_half_the_engines_on_macos(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(os, "cpu_count", lambda: 12)
     monkeypatch.setattr(launcher, "podman_machine", lambda runner=None: {"Resources": {"CPUs": 4}})
+    # Without a machine the engine is asked (podman info): stubbed, never the test machine's own Podman (CI #259's
+    # runners have one that answers 4), and no answer an earlier test left in the cache.
+    monkeypatch.setattr(launcher, "_engine_cpus", {})
+    monkeypatch.setattr(launcher, "podman_info_cpus", lambda podman, timeout=30: None)
     assert m.host_cpus_default() == "2"
     assert m.engine_cpus() == 4
     monkeypatch.setattr(launcher, "podman_machine", lambda runner=None: {})  # (no machine to ask: this host's)
     assert m.host_cpus_default() == "6"
+    monkeypatch.setattr(launcher, "_engine_cpus", {})
+    monkeypatch.setattr(launcher, "podman_info_cpus", lambda podman, timeout=30: 8)  # an engine that answers
+    assert m.host_cpus_default() == "4"
 
 
 def test_a_pull_that_fails_for_another_reason_says_its_error_and_is_not_made_again():

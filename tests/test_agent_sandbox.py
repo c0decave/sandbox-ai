@@ -225,7 +225,10 @@ class SandboxTests(unittest.TestCase):
                 a = s.parse_args([agent, *options, "--", "--version"])
                 self.assertEqual(s.agent_command(a, binary), [binary, "--version"])
 
+    @patch.object(s, "user_manager_running", lambda: False)
     def test_dangerously_skip_permissions_per_agent(self):
+        # No systemd user session (as this test pins, never the machine's own: CI #259's runners have one): no limit is
+        # enforced, so no CPU count joins the variables (cpu_count.py; with one: test_agent_sandbox_matrix.py).
         expected = {"codex": ["codex", "--dangerously-bypass-approvals-and-sandbox", *s.codex_telemetry_args("off"),
                               "exec", "task"],
                     "claude": ["claude", "--dangerously-skip-permissions", "exec", "task"],

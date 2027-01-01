@@ -93,6 +93,12 @@ def test_startup_matrix(agent, backend, auth, workspace_exists, tmp_path, monkey
     monkeypatch.setattr(s, "auth_sources", lambda name: [(source, s.AUTH_TARGETS[name])])
     monkeypatch.setattr(s.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(s.shutil, "which", lambda name: fake_tool(tmp_path, name))
+    # A host as CI's runners are (CI #259): a systemd user session with the cpu controller and 4 CPUs, so the
+    # default --cpus (half of them: 2) is enforced and told to the agent's tools as a count (cpu_count.py) - never
+    # the test machine's own session or CPUs.
+    monkeypatch.setattr(s, "user_manager_running", lambda: True)
+    monkeypatch.setattr(s, "delegated_controllers", lambda path=None: {"memory", "cpu", "pids"})
+    monkeypatch.setattr(s.os, "cpu_count", lambda: 4)
     # --no-keep: the HOME goes with the run (kept by default since 0.1.30: see the feature matrix).
     options = [agent, "--backend", backend, "--workspace", str(workspace), "--offline", "--no-keep"]
     if auth == "none":
@@ -128,7 +134,10 @@ def test_startup_matrix(agent, backend, auth, workspace_exists, tmp_path, monkey
             "SANDBOX_AI_RUN": config["env"]["SANDBOX_AI_RUN"],
             "PATH": "/sandbox/session/bin:" + s.RUNTIME.base_env()["PATH"],
             # Claude as root may skip its permission prompts (0.2.63, claude_root_bypass): not in paranoid mode
-            **({"IS_SANDBOX": "1"} if agent == "claude" else {})} and not config["probe"]
+            **({"IS_SANDBOX": "1"} if agent == "claude" else {}),
+            # The default --cpus 2 as a count for the agent's tools, the only other variables.
+            **s.load_cpu_count_module().environment("2")} and not config["probe"]
+        assert config["env"]["CARGO_BUILD_JOBS"] == "2" and config["env"]["MAKEFLAGS"] == "-j2"
         assert all(config["env"][k] == v for k, v in telemetry.items())
         assert json.loads(config["env"].get("OPENCODE_CONFIG_CONTENT", "{}")) == (
             s.OPENCODE_TELEMETRY_CONFIG if agent == "opencode" else {})

@@ -464,9 +464,13 @@ class MonitorPage(QWidget):
         # The usage limits of the plans and API keys in use: a bar per account and window (usage_view.py).
         self.usage = UsageSection(sai, self.host)
         self.room_wish = None  # (the room the section asked for before the page was laid out)
+        # (the room it asked for that a page still being laid out could not give: asked again as the page grows, until
+        # given or the user moves the split)
+        self.room_short = None
         self.usage.room_wanted.connect(self.make_room)
         split.addWidget(self.usage)
         self.split = split
+        split.splitterMoved.connect(lambda *_: setattr(self, "room_short", None))
         warnings = QGroupBox(tr("Warnings"))
         warnings_layout = QVBoxLayout(warnings)
         self.warnings = table([tr(title) for title in WARNING_COLUMNS], stretch=3, compact=[0, 1, 2])
@@ -551,6 +555,13 @@ class MonitorPage(QWidget):
         super().hideEvent(event)
         self.timer.stop()
 
+    def resizeEvent(self, event):  # noqa: N802
+        """A page that grows (still being laid out - the window at its size at last, a slow machine: CI #259) gives the
+        room it could not give before; the split shares the growth out first."""
+        super().resizeEvent(event)
+        if self.room_short is not None and event.size().height() > event.oldSize().height():
+            widgets.single_shot(0, self, lambda: self.room_short is not None and self.make_room(self.room_short))
+
     def make_room(self, wanted):
         """The Usage limits section WANTED px high (its room for the accounts it has): taken from the parts of the split
         that have the most to spare, in proportion to what they have (the runs, the history, ...), none below its own
@@ -564,10 +575,11 @@ class MonitorPage(QWidget):
         if not self.isVisible() or sum(sizes) < 400 or self.usage.height() < 20:
             self.room_wish = wanted
             return
-        self.room_wish = None
+        self.room_wish = self.room_short = None
         need = int(wanted) - sizes[index]
         if need <= 0:
             return
+        self.room_short = int(wanted)  # (until the split gives it: a page that grows gives the rest, resizeEvent)
         spare = {}
         for i in range(len(sizes)):
             if i == index:
@@ -590,6 +602,8 @@ class MonitorPage(QWidget):
             sizes[i] -= amount
             sizes[index] += amount
         self.split.setSizes(sizes)
+        if self.split.sizes()[index] >= int(wanted):
+            self.room_short = None
 
     def show_usage(self):
         """The Usage limits section in sight (the header's indicator leads here): given the room for all its accounts (up

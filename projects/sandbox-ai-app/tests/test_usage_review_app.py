@@ -310,6 +310,45 @@ def test_the_first_click_on_a_page_never_shown_gives_the_asked_accounts_whole_an
         window.shutdown()
 
 
+def test_room_a_page_still_being_laid_out_could_not_give_comes_as_it_grows_unless_the_user_moved_the_split(
+        qapp, env, wait, monkeypatch):
+    """CI #259 (a slow runner): the first click asked for the accounts' room while the page was still 931 px high, was
+    given what that page could spare, and the page then grew to its full height - the split shared the growth out and
+    the asked accounts stayed cut. A page that grows gives the rest; a split the user moved is theirs."""
+    shown = MonitorPage(backend.SandboxAI())
+    shown.resize(1100, 700)
+    shown.show()
+    try:
+        assert wait(lambda: shown.usage.feed.reads >= 1)  # (the read of its showing done: a refresh is not dropped)
+        stage(env, FIVE)
+        shown.usage.feed.refresh()
+        assert wait(lambda: len(shown.usage.boxes) == 5)
+        settle(qapp)
+        index = shown.split.indexOf(shown.usage)
+        wanted = shown.usage.room_for(5)
+        shown.make_room(wanted)
+        settle(qapp)
+        assert shown.split.sizes()[index] < wanted, "the small page gave all it was asked: this test needs it short"
+        shown.resize(1100, 1500)  # (laid out at last: the window's own height)
+        assert wait(lambda: shown.split.sizes()[index] >= wanted, 3), (shown.split.sizes(), wanted)
+        assert shown.room_short is None
+        # a split the user moves afterwards is theirs: the page's growth no longer takes from it
+        shown.resize(1100, 700)
+        settle(qapp)
+        shown.make_room(wanted)
+        settle(qapp)
+        assert shown.room_short == wanted
+        shown.split.splitterMoved.emit(100, index)
+        assert shown.room_short is None
+        asked = []
+        monkeypatch.setattr(shown, "make_room", asked.append)
+        shown.resize(1100, 1500)
+        settle(qapp)
+        assert asked == []
+    finally:
+        shown.close()
+
+
 def test_the_page_minimum_does_not_grow_with_the_accounts_the_room_comes_from_the_splitter(qapp, env, wait):
     shown = MonitorPage(backend.SandboxAI())
     shown.resize(1100, 1500)

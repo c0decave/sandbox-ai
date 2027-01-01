@@ -84,6 +84,14 @@ def test_a_closed_standard_output_is_no_traceback(env, argv):
 # the shell's folder gone - said its error on standard error only, not the shared {"ok": false} answer (r1, F1).
 
 def test_a_json_command_refused_before_it_runs_answers_json(env):
+    # As another user than root (CI #259's runners run the tests as one): refused before the user is looked up.
+    done = cli({**env, "SANDBOX_AI_TEST_EUID": "1000"}, "logs", "--user", "nobody-review-r2", "web", "--json")
+    assert done.returncode == 1
+    answer = json.loads(done.stdout)
+    assert answer["ok"] is False and answer["status"] == 1 and "only root can" in answer["error"]
+    assert not answer["error"].startswith("sandbox-ai ")
+    if os.geteuid() != 0:
+        return  # (root alone reaches the lookup of the user; as another user this test cannot be root)
     done = cli(env, "logs", "--user", "nobody-review-r2", "web", "--json")
     assert done.returncode == 1
     answer = json.loads(done.stdout)

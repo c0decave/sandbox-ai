@@ -642,7 +642,15 @@ def test_engine_cpus(scenario, monkeypatch):
     monkeypatch.setattr(s.os, "cpu_count", lambda: 16)
     monkeypatch.setattr(s, "podman_machine", lambda runner=None: {"Resources": {"CPUs": 6}} if scenario != "sad" else {})
     monkeypatch.setattr(s.sys, "platform", "linux" if scenario == "edge" else "darwin")
+    # Without a machine the engine itself is asked (podman info): not the test machine's own Podman (CI #259's
+    # runners have one that answers 4), and no answer an earlier test left in the cache.
+    monkeypatch.setattr(s, "_engine_cpus", {})
+    monkeypatch.setattr(s, "podman_info_cpus", lambda podman, timeout=30: None)
     assert s.engine_cpus(s.parse_args(["claude"])) == {"happy": 6, "sad": 16, "edge": 16}[scenario]
+    if scenario == "sad":  # an engine that answers: its CPUs, never this machine's
+        monkeypatch.setattr(s, "_engine_cpus", {})
+        monkeypatch.setattr(s, "podman_info_cpus", lambda podman, timeout=30: 4)
+        assert s.engine_cpus(s.parse_args(["claude"])) == 4
     if scenario == "happy":
         assert s.resource_limits(s.parse_args(["claude"]))["cpus"] == "3"  # half the VM's, not the Mac's
         with pytest.raises(ValueError, match="from 0.01 to 6 \\(the engine's CPUs\\)"):
