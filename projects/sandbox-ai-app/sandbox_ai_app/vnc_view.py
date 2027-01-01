@@ -1526,7 +1526,14 @@ class BrowserPanel(QWidget):
             self.count_try()
             applog.log("DEBUG", "browser", f"the browser's display {self.path} is not there yet (try {self.retries} "
                                            f"of {RETRIES})")
-            self.say(held[1] if held is not None else tr("Waiting for the browser's display (it starts)…"), LINK_WAIT)
+            pending = getattr(self, "ended_pending", None)
+            if held is None and pending and time.monotonic() - pending[1] < ENDED_PENDING_S:
+                # (its end, just said, stays while its display comes back: "Waiting for ..." took its place at the
+                # next try - CI #266, on a slow machine it could not be read)
+                self.say(tr("Its browser ended ({why}); it starts again.", why=pending[0]), LINK_INFO)
+            else:
+                self.say(held[1] if held is not None else tr("Waiting for the browser's display (it starts)…"),
+                         LINK_WAIT)
             self.timer.start(RETRY_MS)
             return
         if problem:

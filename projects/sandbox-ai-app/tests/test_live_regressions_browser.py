@@ -874,6 +874,8 @@ def test_a_browser_that_ended_with_its_display_is_still_said_once_the_view_is_co
                                                     "ended": {"why": "its display ended (Xvfb)", "count": 1}}))
     assert wait(lambda: "Its browser ended (its display ended (Xvfb))" in panel.status.text(), 10), \
         panel.status.text()
+    wait(lambda: False, V.RETRY_MS / 1000 * 2 + 0.3)  # (two more tries to reach its display: the end stays said -
+    assert "Its browser ended (its display ended (Xvfb))" in panel.status.text(), panel.status.text()  # CI #266)
     display(session.vnc)  # its display is back
     assert wait(lambda: panel.client.ready and panel.status.text().startswith("Connected"), 15), panel.status.text()
     assert panel.status.text() == ("Connected again: 4×2 - its browser had ended (its display ended (Xvfb)) and was "

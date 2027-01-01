@@ -26,11 +26,18 @@ def dns_question(name, qtype=1, ident=0x4243):
 
 
 def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
-        udp.bind(("127.0.0.1", 0))
-        port = udp.getsockname()[1]
-        tcp.bind(("127.0.0.1", port))  # (both free: the stub takes the same number for UDP and TCP)
-        return port
+    """A port free for UDP and TCP both (the stub takes the same number for each): the UDP one the kernel gave can be
+    taken for TCP on a busy machine (CI #266: "Address already in use") - another is tried then."""
+    for _ in range(50):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
+            udp.bind(("127.0.0.1", 0))
+            port = udp.getsockname()[1]
+            try:
+                tcp.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise OSError("no port free for both UDP and TCP")
 
 
 def records(path, wait=5.0, until=lambda found: bool(found)):
