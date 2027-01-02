@@ -2,6 +2,7 @@
 change makes the inspector's rows anew - the field being typed in keeps the focus, the text as typed (its last empty
 line too) and the cursor, also in a floating panel."""
 import os
+import time
 
 import pytest
 
@@ -64,22 +65,24 @@ def test_a_field_typed_into_is_kept_when_another_part_is_selected(page, qapp):
     holder.layout().addWidget(page.inspector_holder)
     holder.show()
     holder.activateWindow()
+    made = []
+    rows = page.inspect_rows
+    page.inspect_rows = lambda node: made.append(time.monotonic()) or rows(node)
     page.inspected = agent.id
     page.inspect(agent)
-    for _ in range(5):
-        qapp.processEvents()
+    # (the rows are made anew by every late answer - the part's logins, images, sessions - each in the background:
+    # CI #267/#268, where they came while it typed, the field was deleted under it or the keyboard was not in the
+    # window. Typed once they are all there, and once the window is the active one - restore_focus's condition)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and (not made or time.monotonic() - made[-1] < 0.8):
+        QTest.qWait(50)
+    QTest.qWaitForWindowActive(holder, 3000)
     field = next(e for e in page.inspector_holder.findChildren(QtWidgets.QLineEdit)
                  if e.placeholderText() == "e.g. --verbose")
     field.setFocus()
     qapp.processEvents()
-    # (typed into the field the keyboard is in, key by key: the rows may be made anew meanwhile - focus_memo brings
-    # the field back with what was typed - and the one found above is deleted then: CI #267 "QLineEdit already deleted")
-    for key in "--verbose":
-        QTest.keyClicks(QtWidgets.QApplication.focusWidget(), key)
-        qapp.processEvents()
-    field = QtWidgets.QApplication.focusWidget()
-    assert isinstance(field, QtWidgets.QLineEdit) and field.placeholderText() == "e.g. --verbose"
-    assert field.text() == "--verbose" and agent.props.get("arguments") != "--verbose"
+    QTest.keyClicks(field, "--verbose")
+    assert QtWidgets.QApplication.focusWidget() is field and agent.props.get("arguments") != "--verbose"
     page.scene.clearSelection()
     page.items[network.id].setSelected(True)
     page.inspect_timer.timeout.emit()
