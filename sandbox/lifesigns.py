@@ -329,8 +329,13 @@ class Heartbeat:
         self.thread.start()
         return self
 
-    def stop(self):
+    def stop(self, wait=2.0):
+        """No more beats; a beat being written is waited for (up to WAIT s): once stopped, its temporary file is gone
+        too - the run's end that removes its folder, a look right after (CI #267: ".heartbeat.json.PID-TID" found)."""
         self.stopping.set()
+        thread = self.thread
+        if wait and thread is not None and thread is not threading.current_thread():
+            thread.join(wait)
 
 
 def alive_line(sign, interval=BEAT, paused=False):

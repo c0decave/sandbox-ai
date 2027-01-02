@@ -72,8 +72,14 @@ def test_a_field_typed_into_is_kept_when_another_part_is_selected(page, qapp):
                  if e.placeholderText() == "e.g. --verbose")
     field.setFocus()
     qapp.processEvents()
-    QTest.keyClicks(field, "--verbose")
-    assert QtWidgets.QApplication.focusWidget() is field and agent.props.get("arguments") != "--verbose"
+    # (typed into the field the keyboard is in, key by key: the rows may be made anew meanwhile - focus_memo brings
+    # the field back with what was typed - and the one found above is deleted then: CI #267 "QLineEdit already deleted")
+    for key in "--verbose":
+        QTest.keyClicks(QtWidgets.QApplication.focusWidget(), key)
+        qapp.processEvents()
+    field = QtWidgets.QApplication.focusWidget()
+    assert isinstance(field, QtWidgets.QLineEdit) and field.placeholderText() == "e.g. --verbose"
+    assert field.text() == "--verbose" and agent.props.get("arguments") != "--verbose"
     page.scene.clearSelection()
     page.items[network.id].setSelected(True)
     page.inspect_timer.timeout.emit()
